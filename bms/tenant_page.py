@@ -224,9 +224,14 @@ async function api(method, path, body) {{
   }});
   if (!res.ok) {{
     let d = 'HTTP ' + res.status;
+    let code = null;
     try {{ const j = await res.json();
-           d = (j.detail && (j.detail.code || j.detail.detail)) || j.detail || d; }} catch (e) {{}}
-    throw new Error(d);
+           code = (j.detail && j.detail.code) || null;
+           d = (j.detail && j.detail.detail) || j.detail || d; }} catch (e) {{}}
+    const err = new Error(d);
+    err.code = code;
+    err.status = res.status;
+    throw err;
   }}
   return res.json().catch(() => null);
 }}
@@ -270,10 +275,18 @@ async function post(path) {{
   const res = await fetch(path, {{method: 'POST'}});
   if (!res.ok) {{
     let detail = 'HTTP ' + res.status;
+    let code = null;
     try {{ const j = await res.json();
-           detail = (j.detail && (j.detail.code || j.detail.detail)) || j.detail || detail; }}
+           code = (j.detail && j.detail.code) || null;
+           detail = (j.detail && j.detail.detail) || j.detail || detail; }}
     catch (e) {{}}
-    throw new Error(detail);
+    // Code for the caller to branch on, prose for the tenant to read. This used
+    // to surface the code as the message, which worked but showed the tenant
+    // "verify_required" on any error the step-up did not swallow.
+    const err = new Error(detail);
+    err.code = code;
+    err.status = res.status;
+    throw err;
   }}
   return res.json();
 }}

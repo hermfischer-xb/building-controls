@@ -88,7 +88,12 @@ async function withVerification(run) {
   try {
     return await run();
   } catch (err) {
-    if (!/verify_required|verification required/i.test(err.message || '')) throw err;
+    // Branch on the server's code. The message is prose meant for a person and
+    // is free to change wording; matching against it made whether the door
+    // opened depend on how politely the error was phrased.
+    const needsVerify = err.code === 'verify_required'
+      || /verify_required|verification required/i.test(err.message || '');
+    if (!needsVerify) throw err;
     await passkeyVerify();
     return run();
   }

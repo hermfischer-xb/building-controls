@@ -762,6 +762,8 @@ tools/
   test_passkeys.py  passkey security properties, against a software authenticator
   test_passwords.py one-time passwords: generated, forced change, single use
   test_pages.py     renders every page and parses its JavaScript with node
+  test_stepup.py    the Face ID step-up runs when the server asks; runs the
+                    real browser JS in node against the real 401
   test_concurrency.py  models the poll cycle against poll_concurrency
   test_schedules.py an empty day means Schedule_Default, not "closed"
   test_faults.py    bacpypes3 faults derive from BaseException, not Exception

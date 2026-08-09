@@ -115,9 +115,19 @@ async function api(method, path, body){
   });
   if (!res.ok) {
     let detail = 'HTTP ' + res.status;
+    let code = null;
     try { const j = await res.json();
+          code = (j.detail && j.detail.code) || null;
           detail = (j.detail && j.detail.detail) || j.detail || detail; } catch (e) {}
-    throw new Error(detail);
+    // The message is the sentence a human reads; the code is what the caller
+    // branches on. Carrying only the message meant withVerification had to
+    // sniff prose for "verify_required", and the friendly wording never said
+    // it -- so the door 401'd, the toast said "Confirm with Face ID", and no
+    // Face ID was ever asked for.
+    const err = new Error(detail);
+    err.code = code;
+    err.status = res.status;
+    throw err;
   }
   return res.status === 204 ? null : res.json().catch(() => null);
 }

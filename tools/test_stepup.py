@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""The Face ID step-up actually runs when the server asks for it.
+
+This covers a fault that every other check in this repo was blind to. The server
+was right, the page rendered, the JavaScript parsed, and the door still did not
+open: `api()` threw an Error carrying only the *sentence* "Confirm with Face ID
+or your fingerprint.", while `withVerification()` decided whether to prompt by
+regex-matching that sentence for "verify_required". The wording never contained
+the code, so the assertion was never started -- the toast told the user to
+confirm with Face ID and nothing ever asked them to.
+
+The tenant page happened to work, because its helper surfaced the code as the
+message instead. Two helpers, two different contracts, one of them silently
+wrong, and the only visible symptom was a door that would not open for one
+account and did for another.
+
+So this asserts the contract rather than the wording:
+
+    the server emits `code: verify_required`
+      -> the client helper puts it on `err.code`
+      -> withVerification prompts, then retries the original action
+
+Runs the real JavaScript in node -- `bms.ui.layout.JS` and
+`bms.passkey_js.PASSKEY_JS`, imported, not retyped. Skips with a warning if node
+is missing, like tools/test_pages.py.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, "/Users/Shared/building-controls")
+from bms.passkey_js import PASSKEY_JS  # noqa: E402
+from bms.ui.layout import JS  # noqa: E402
+
+failures: list[str] = []
+
+
+def check(ok: bool, label: str) -> None:
+    print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
+    if not ok:
+        failures.append(label)
+
+
+# The body FastAPI actually sends for HTTPException(401, {...}): the detail dict
+# nested under "detail".
+VERIFY_401 = {
+    "detail": {
+        "error": "verification required",
+        "code": "verify_required",
+        "detail": "Confirm with Face ID or your fingerprint.",
+    }
+}
+PANEL_503 = {"detail": "could not reach the door controller: timeout"}
+
+HARNESS = """
+// --- stubs -----------------------------------------------------------------
+let unlockCalls = 0, verifyOptionsCalls = 0, verifyCalls = 0, credentialsGet = 0;
+const scenario = SCENARIO;
+
+global.fetch = async (path, opts) => {
+  const reply = (status, body) => ({
+    ok: status < 400, status,
+    json: async () => body
+  });
+  if (path === '/passkeys/verify/options') {
+    verifyOptionsCalls++;
+    return reply(200, {challenge: 'AAAA', allowCredentials: [{id: 'BBBB'}]});
+  }
+  if (path === '/passkeys/verify') { verifyCalls++; return reply(200, {verified: true}); }
+  if (path.endsWith('/unlock')) {
+    unlockCalls++;
+    // First attempt fails the way the scenario says; a later one succeeds,
+    // which is what proves the retry happened rather than being swallowed.
+    if (unlockCalls === 1) return reply(scenario.status, scenario.body);
+    return reply(200, {door: 'Front', unlocked: true, lights: 1});
+  }
+  throw new Error('unexpected fetch: ' + path);
+};
+
+global.navigator = {credentials: {get: async () => {
+  credentialsGet++;
+  return {
+    id: 'CCCC', type: 'public-key', rawId: new Uint8Array([1, 2, 3]),
+    response: {
+      clientDataJSON: new Uint8Array([1]), authenticatorData: new Uint8Array([2]),
+      signature: new Uint8Array([3]), userHandle: null
+    }
+  };
+}}};
+global.btoa = s => Buffer.from(s, 'binary').toString('base64');
+global.atob = s => Buffer.from(s, 'base64').toString('binary');
+
+// --- the real code under test ----------------------------------------------
+LAYOUT_JS
+PASSKEY_JS
+
+// --- the action the door button performs ------------------------------------
+(async () => {
+  let result = null, error = null;
+  try {
+    result = await withVerification(() => api('POST', '/doors/53/unlock'));
+  } catch (err) {
+    error = {message: err.message, code: err.code || null, status: err.status || null};
+  }
+  console.log(JSON.stringify({
+    unlockCalls, verifyOptionsCalls, verifyCalls, credentialsGet, result, error
+  }));
+})();
+"""
+
+
+def run(node: str, scenario: dict) -> dict:
+    source = (HARNESS
+              .replace("SCENARIO", json.dumps(scenario))
+              .replace("LAYOUT_JS", JS)
+              .replace("PASSKEY_JS", PASSKEY_JS))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "harness.js"
+        path.write_text(source)
+        proc = subprocess.run([node, str(path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SystemExit(f"harness failed to run:\n{proc.stderr}")
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def main() -> int:
+    node = shutil.which("node")
+    if node is None:
+        print("node not found -- skipping (install node to run this)")
+        return 0
+
+    print("--- the server still emits the code the client branches on ---")
+    api_src = Path("bms/api.py").read_text()
+    codes = set(re.findall(r'"code":\s*"([a-z_]+)"', api_src))
+    check("verify_required" in codes,
+          'api.py raises {"code": "verify_required"} -- renaming it silently '
+          "disarms the step-up")
+
+    print("\n--- a 401 asking for verification prompts, then retries ---")
+    got = run(node, {"status": 401, "body": VERIFY_401})
+    check(got["verifyOptionsCalls"] == 1, "the assertion was started")
+    check(got["credentialsGet"] == 1, "Face ID / fingerprint was actually asked for")
+    check(got["verifyCalls"] == 1, "the assertion was sent back to the server")
+    check(got["unlockCalls"] == 2, "the unlock was retried after verifying")
+    check(got["error"] is None, "no error reached the user")
+    check(bool(got["result"] and got["result"].get("unlocked")), "the door opened")
+
+    print("\n--- the error carries the code, not just prose ---")
+    got = run(node, {"status": 503, "body": PANEL_503})
+    check(got["error"] is not None, "an unrelated failure still propagates")
+    check(got["verifyOptionsCalls"] == 0,
+          "and does NOT prompt for Face ID -- only verify_required does")
+    check(got["unlockCalls"] == 1, "and is not retried")
+    check("door controller" in (got["error"] or {}).get("message", ""),
+          "the message a person reads is the server's sentence")
+    check((got["error"] or {}).get("status") == 503, "the status is on the error")
+
+    print()
+    if failures:
+        print(f"FAILED: {len(failures)}")
+        for f in failures:
+            print(f"  - {f}")
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
