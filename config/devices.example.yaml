@@ -95,7 +95,7 @@ api_port: 8237
 # hostname -- makes every passkey fail. Empty disables passkeys, which is the
 # correct behaviour on plain http since browsers refuse the API outside a secure
 # context.
-public_origin: "https://controls.16400ventura.com"
+public_origin: "https://controls.example.com"
 
 secure_cookies: false
 behind_proxy: false

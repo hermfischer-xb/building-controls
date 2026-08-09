@@ -216,7 +216,7 @@ class Config(BaseModel):
     public_origin: str = Field(
         default="",
         description="the exact https origin users reach this on, e.g. "
-        "'https://controls.16400ventura.com'. WebAuthn binds credentials to it, so a "
+        "'https://controls.example.com'. WebAuthn binds credentials to it, so a "
         "mismatch makes every passkey fail. Empty disables passkeys entirely, which is "
         "correct on plain HTTP -- browsers refuse the API outside a secure context.",
     )

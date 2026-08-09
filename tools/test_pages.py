@@ -43,7 +43,7 @@ FIRST_LOGIN = User(3, "suite305", "Bright Dental", "tenant", ("floor-3",),
 
 DEVICE = {
     "device_id": 326, "name": "Suite 326", "zone": "floor-3",
-    "address": "192.168.144.226", "online": True, "unstable": False, "stale": False,
+    "address": "192.168.10.226", "online": True, "unstable": False, "stale": False,
     "age_seconds": 4.0, "consecutive_failures": 0, "last_poll_ms": 640,
     "avg_poll_ms": 655, "failure_rate": 0.0, "total_polls": 120, "total_failures": 0,
     "values": {"space_temp": 73.4, "effective_heat_sp": 68, "effective_cool_sp": 76,

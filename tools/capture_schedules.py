@@ -43,11 +43,29 @@ from bms.schedules import week_summary  # noqa: E402
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 OUT = sys.argv[1] if len(sys.argv) > 1 else "schedules-backup.json"
 
+PROBE_PORT = 47809  # beside the gateway's 47808, never contending for its socket
+
+
+def probe_address(bind: str) -> str:
+    """The configured interface, on a spare port.
+
+    Taken from `bacnet.address` rather than hardcoded, so this follows whichever
+    interface the gateway is pinned to. On a dual-homed host that matters: bound
+    to the wrong one, every read simply times out and looks like dead hardware.
+
+    The configured value is `10.0.0.5/24`, optionally with a port already on it.
+    """
+    base, sep, tail = bind.rpartition(":")
+    if sep and tail.isdigit():
+        bind = base
+    return f"{bind}:{PROBE_PORT}"
+
 
 async def main() -> None:
     cfg = load("config/devices.yaml")
     app = Application.from_args(
-        _Args(address="192.168.144.1/24:47809", instance=4000001,
+        _Args(address=probe_address(cfg.bacnet.address),
+              instance=cfg.bacnet.device_id + 1,
               name="bms-probe", foreign=None, ttl=0)
     )
 
@@ -92,4 +110,7 @@ async def main() -> None:
     app.close()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    # Guarded, because importing this file is otherwise a live BACnet capture
+    # that writes a backup wherever the caller happened to be standing.
+    asyncio.run(main())

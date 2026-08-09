@@ -42,7 +42,7 @@ def check(ok: bool, label: str) -> None:
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-DEVICE = DeviceConfig(device_id=301, address="192.168.144.201", name="Suite 301", zone="floor-3")
+DEVICE = DeviceConfig(device_id=301, address="192.168.10.201", name="Suite 301", zone="floor-3")
 
 
 def a_fault() -> AbortPDU:
@@ -73,7 +73,7 @@ class DeadApp:
 
 
 def dead_client() -> BacnetClient:
-    client = BacnetClient(BacnetConfig(address="192.168.144.1/24", device_id=4000000), 0.2)
+    client = BacnetClient(BacnetConfig(address="192.168.10.1/24", device_id=4000000), 0.2)
     client._app = DeadApp()
     return client
 

@@ -141,7 +141,7 @@ bridging wireless thermostats to a wired host commonly drops it — the bare
 broadcast form then returns nothing and looks exactly like a dead device:
 
 ```bash
-.venv/bin/python tools/discover.py --address 192.168.144.1/24 --target 192.168.144.226
+.venv/bin/python tools/discover.py --address 192.168.10.1/24 --target 192.168.10.226
 ```
 
 This affects commissioning only. The gateway itself never broadcasts; it reads
@@ -388,11 +388,16 @@ Better to find out here than after the first power cut.
 
 ## 4. Cloudflare Tunnel
 
+> `controls.example.com` throughout this section is a placeholder for the
+> hostname on your own domain. It has to match `public_origin` in
+> `config/devices.yaml` exactly, because WebAuthn binds passkeys to the origin
+> and a mismatch makes every one of them fail.
+
 ```bash
 brew install cloudflared
 cloudflared tunnel login
 cloudflared tunnel create building-controls
-cloudflared tunnel route dns building-controls controls.16400ventura.com
+cloudflared tunnel route dns building-controls controls.example.com
 ```
 
 `tunnel login` opens a browser and then polls for about eight minutes before
@@ -410,7 +415,7 @@ TruPortal LAN address — **or, if TruPortal is deferred, comment that whole
 ingress block out.** cloudflared validates ingress at startup and will not come
 up with `CHANGEME-TRUPORTAL-LAN-IP` in the file. Skip its `tunnel route dns`
 line too, so the hostname does not exist until there is something behind it;
-steps 4 and 7 then cover `controls.16400ventura.com` only.
+steps 4 and 7 then cover `controls.example.com` only.
 
 Install the credentials root-only — they authenticate the tunnel, so treat them
 like a private key:
@@ -457,7 +462,7 @@ cloudflared tunnel info building-controls        # want a connector and its edge
 Outbound only — no inbound port, no firewall change, and the public IP stops
 being an attack surface.
 
-Test <https://controls.16400ventura.com> before continuing. `/` should redirect
+Test <https://controls.example.com> before continuing. `/` should redirect
 to `/login`, and `/health` should answer with your device count.
 
 ---
@@ -613,7 +618,7 @@ Cloudflare seats.
 
 **Do not put this panel behind a tunnel hostname.** If you ever reconsider,
 understand what a tunnel does and does not do: publishing
-`truportal.16400ventura.com` with no policy in front moves the front door from
+`truportal.example.com` with no policy in front moves the front door from
 an IP address to a hostname, and CT logs publish that hostname within hours — so
 it trades discovery-by-IP-scan for discovery-by-CT-log, which is faster. Only
 Cloudflare Access in front of it would make that safe, by terminating

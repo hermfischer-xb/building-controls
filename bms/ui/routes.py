@@ -77,7 +77,7 @@ def build_router(
         if user is None:
             return signin(request)
         # A tenant with a single suite should land on it, not on a table with one
-        # row. `controls.16400ventura.com` is the link they are given, and the
+        # row. `controls.example.com` is the link they are given, and the
         # dashboard is an operator's screen -- the tenant page is the one built
         # for a phone, and it carries the same doors and lights.
         if user.role == "tenant":

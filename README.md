@@ -62,6 +62,7 @@ from the manual:
 - **The thermostats do not support COV.** Nothing is pushed; every value is the
   result of the last poll. `read-property-multiple` is supported, which is what
   makes polling cheap (~19 ms for 16 points, versus ~197 ms read individually).
+  The poll has since grown to carry all 35 points in that one request.
 - **A write can be applied without being acknowledged.** A failed write response
   does *not* mean the write failed. The only way to know is to read back. This is
   a direct consequence of the transport: BACnet/IP is **UDP**, so a write can
@@ -107,6 +108,42 @@ is visible from the outside.
 
 So the database holds what the building *should* do, the thermostats hold what
 they *are* doing, and a reconciler closes the gap on a loop.
+
+## Polling, and how many devices at once
+
+Since nothing is pushed, every value in this system is the age of its last poll,
+and the shape of the poll loop is worth stating plainly: one BACnet socket, one
+`ReadPropertyMultiple` per device covering all 35 points, once per interval.
+
+```yaml
+poll_interval_seconds: 30
+poll_concurrency: 1       # 1 is strictly sequential; this building runs 3
+```
+
+It was sequential *by design* at first, on the reasoning that a single UDP socket
+serialises everything anyway. That was circular. BACnet matches each response to
+its request on (invokeID, source address) and bacpypes3 demultiplexes exactly
+that way, so requests to different devices may be outstanding at once — what
+actually serialised them was a lock in our own client, cited as the reason
+concurrency would not help.
+
+The reason to raise it is that a slow device otherwise delays every device behind
+it, and **since retries were enabled a single request can take six seconds**.
+Sequentially those add up; concurrently a cycle costs roughly the slowest device
+rather than the sum. The reason to be careful is that Wi-Fi is shared and half
+duplex, so a burst of simultaneous requests is the wrong shape of traffic for a
+congested access point.
+
+The default is **1**, so enabling retries did not silently change how the loop
+behaves. Raising it is a measurement, not a preference: **watch `avg_poll_ms` in
+the Link quality table on `/ui/system` before and after**, per device, because
+the failure mode is a cycle quietly overrunning its interval — which looks
+exactly like one keeping up until you compare the two numbers. The client also
+serialises per device regardless of the setting, so a reconciler write never
+overlaps a poll read of the same thermostat.
+
+`tools/test_concurrency.py` models the cycle against the setting without needing
+hardware.
 
 ## Vendor documentation
 
@@ -302,8 +339,12 @@ devices:
   - device_id: 301            # must match the thermostat's BACnet Device ID
     address: 192.168.1.101
     name: Room 301
-    zone: floor-3             # tenants are granted access by zone
+    zone: suite-301           # tenants are granted access by zone -- see Zones
 ```
+
+> One zone per thermostat, as above, unless you mean otherwise. A zone named for
+> a floor grants a tenant every suite on it, which is easy to do by accident and
+> invisible once done. [Zones](#zones) has the reasoning.
 
 > Always pin `bacnet.address`. On a host with more than one interface — an office
 > LAN plus a second adapter on the thermostat subnet is the usual arrangement —
@@ -435,6 +476,8 @@ to run unattended.
 | `/ui/holidays` | manager | Holiday rules, dated one-offs, work-through |
 | `/ui/system` | manager | Reconcile status, clock drift, audit log |
 | `/ui/users` | admin | Accounts and zone grants |
+| `/ui/security` | everyone | Passkey registration and management |
+| `/ui/password` | everyone | Change your own password |
 | `/t/{id}` | everyone | The mobile tenant page (below) |
 | `/docs` | everyone | Interactive API explorer |
 
@@ -487,7 +530,7 @@ A device outside a tenant's zones returns 404, not 403 — they should not learn
 which other devices exist.
 
 ```bash
-.venv/bin/python -m bms.useradmin add-tenant suite301 --zones floor-3
+.venv/bin/python -m bms.useradmin add-tenant suite301 --zones suite-301 floor-3
 .venv/bin/python -m bms.useradmin add-manager bldgmgr
 .venv/bin/python -m bms.useradmin list
 ```
@@ -685,8 +728,8 @@ not take. Current drift per device is in `GET /reconcile`.
 ```
 bms/
   bacnet.py       single owner of the BACnet socket; RPM reads, writes, schedules
-  points.py       the ~18 points that matter, with real instance numbers
-  poller.py       poll loop; sequential by design (one socket, one lock)
+  points.py       the 35 points that matter, with real instance numbers
+  poller.py       poll loop; sequential by default, `poll_concurrency` above 1
   cache.py        last-known state, with age and staleness as first-class ideas
   store.py        SQLite intent: holidays, groups, exceptions, users, audit
   schedules.py    group + override resolution, BACnet conversion
@@ -710,6 +753,10 @@ tools/
   probe.py        read-only check of the points the app depends on
   write_test.py   which points accept writes; records, writes, reverts, verifies
   sim_tc500a.py   virtual TC500A, for developing with no hardware
+  capture_schedules.py  read every device's live weekly schedule before it is
+                        overwritten; the devices are the only copy
+  correlate.py    does suite A's setpoint move suite B's temperature? lagged
+                  correlation and event study over the reading table
   test_roles.py   authorisation matrix
   test_proxy.py   login throttle keys on the real client, not the proxy
   test_passkeys.py  passkey security properties, against a software authenticator
@@ -717,11 +764,15 @@ tools/
   test_pages.py     renders every page and parses its JavaScript with node
   test_concurrency.py  models the poll cycle against poll_concurrency
   test_schedules.py an empty day means Schedule_Default, not "closed"
+  test_faults.py    bacpypes3 faults derive from BaseException, not Exception
+  test_history.py   sampling rate, NULL vs 0.0, a dark device is absent
+  test_setpoint_log.py  a dropped point must not forge an occupant adjustment
   devices_from_csv.py  a spreadsheet of thermostats -> the devices: block
   truportal_soap.py    raw SOAP calls, for exploring the panel
 deploy/
   DEPLOY.md       the macOS traps, in the order they bite
   backup.sh       consistent snapshot of database + config; verifies its output
+  cloudflared-config.yml  the tunnel's ingress, one hostname to loopback
   *.plist         LaunchDaemons for the gateway and the nightly backup
 ```
 
@@ -742,14 +793,35 @@ days rather than leaving a day empty.
 
 ## Deployment notes
 
-Nothing here survives a reboot yet. Before this is load-bearing:
+**It survives a reboot**, which is the property everything else here depends on.
+The gateway, the nightly backup and the tunnel all run as LaunchDaemons, and the
+machine comes back with nothing typed at it:
 
-- **FileVault**: if enabled, an unattended reboot leaves the disk locked and the
-  machine never rejoins the network. Decide deliberately.
-- `sudo pmset -a sleep 0 disablesleep 1 autorestart 1 standby 0 powernap 0`
-- Run as **LaunchDaemons**, not LaunchAgents — daemons start without a login.
-- Turn off automatic macOS updates, or an unattended upgrade stalls at a setup
-  screen and takes the building offline.
+```
+kern.boottime                  Mon Aug  3 20:59:49
+bms.bacnet: BACnet bound ...   2026-08-03 21:00:02
+```
+
+Thirteen seconds, unattended. Four settings make that true, and each is a
+distinct way it otherwise fails:
+
+- **FileVault off.** If enabled, an unattended reboot leaves the disk locked and
+  the machine never rejoins the network — it is up, and the building is not.
+  Decide deliberately: off is right for a controls host in a locked room and
+  wrong for anything that leaves the building.
+- `sudo pmset -a sleep 0 disablesleep 1 autorestart 1 standby 0 powernap 0`.
+  `autorestart` is the one that matters, since it covers the power cut you did
+  not schedule.
+- **LaunchDaemons, not LaunchAgents.** Daemons start without a login; agents wait
+  for a console session that an unattended machine will never get.
+- **Automatic macOS updates off** (`AutomaticallyInstallMacOSUpdates = 0`), or an
+  unattended upgrade stalls at a setup screen and takes the building offline.
+  Checking for updates is fine; installing them while nobody is looking is not.
+
+The nightly backup is the standing evidence that the second daemon works: it has
+run every night since the daemons were installed, each run verifying its own
+output rather than assuming it. `deploy/DEPLOY.md` has the macOS traps in the
+order they bite.
 
 **Networking.** BACnet has no authentication or encryption whatsoever, and the
 TC500A honours `device-communication-control` and `reinitialize-device` from
@@ -768,10 +840,17 @@ The gateway then sits dual-homed: one interface on the control VLAN (pinned via
 public interface — it refuses `0.0.0.0` on startup.
 
 **Remote access.** Tenants will not install a VPN client, so anything they use
-needs a publicly trusted certificate. An outbound-only tunnel (Cloudflare Tunnel
-or similar) suits this topology better than opening a port: the gateway bridges
-to equipment that has no authentication of its own, so there should be nothing
-inbound to attack. Once TLS terminates in front:
+needs a publicly trusted certificate. An outbound-only tunnel suits this topology
+better than opening a port: the gateway bridges to equipment that has no
+authentication of its own, so there should be nothing inbound to attack.
+
+This building runs **Cloudflare Tunnel** — `cloudflared` as a third LaunchDaemon
+starting at boot beside the gateway, with `deploy/cloudflared-config.yml` mapping
+one hostname to `127.0.0.1:8237` and returning 404 for everything else. The
+gateway itself still binds loopback only, so the tunnel is the only path in and
+there is no listening port to find by scanning the building's address.
+
+Once TLS terminates in front:
 
 ```yaml
 secure_cookies: true                  # AFTER https works, never before
@@ -931,6 +1010,13 @@ Never commit `config/devices.yaml`, `data/`, `tools/discovery.json`, or vendor
 PDFs — all are gitignored, and all contain either credentials or a real
 building's addressing.
 
+Everything else here is deliberately generic: `192.168.10.x` and
+`controls.example.com` in the documentation, the examples and the test fixtures
+are placeholders, not this building. Keep it that way when editing them. A
+published hostname is not a secret, but it does name the endpoint that the
+access policy in front of it is the only thing guarding, and there is no reason
+for a public repository to point at it.
+
 ## Security
 
 BACnet is unauthenticated by design and this software controls physical
@@ -939,9 +1025,13 @@ Security Advisories rather than opening a public issue.
 
 Known and accepted limitations, documented rather than hidden:
 
-- The gateway trusts anything that can reach its port; it is intended to bind
-  loopback behind a VPN, and refuses to bind `0.0.0.0`.
-- There is no rate limiting on the API beyond login attempts.
+- The gateway trusts anything that can reach its port. It binds loopback only,
+  refuses to bind `0.0.0.0`, and expects an authenticating layer in front — a
+  tunnel or a VPN. Exposed directly it has no network-level defence at all.
+- **There is no rate limiting in the application beyond login attempts.** A
+  deployment can add one at the edge, and this building does, but that protects
+  the deployment rather than the software: anyone running this without a proxy
+  in front has an unthrottled API.
 - Session cookies are only `Secure` when `secure_cookies: true` is set, which
   requires serving over HTTPS.
 

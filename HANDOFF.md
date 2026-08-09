@@ -21,7 +21,7 @@ process's — do not read it as proof the gateway restarted.
 
 **The fleet went from 1 thermostat to 16.** Fifteen were added to
 `config/devices.yaml` — gitignored, so this is the only place that side of the
-work is visible. All follow the −100 convention (room 326 → `192.168.144.226`);
+work is visible. All follow the −100 convention (room 326 → `192.168.10.226`);
 zones split 11 × floor-3, 5 × floor-2. `devices_from_csv.py` earned its keep: it
 caught a duplicate address where 303 had been transcribed as `.205`, a copy of
 the row above it, and a duplicate MAC between 305 and 307.
