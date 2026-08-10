@@ -87,16 +87,26 @@ def _access_card(doors: list[dict], lighting: list[dict]) -> str:
         )
         sections.append(
             f'<div><h2 style="margin-top:0">Open a door</h2><div class="tap">{buttons}</div>'
-            '<p class="sub">Unlocks for a few seconds, then locks itself.</p></div>'
+            '<p class="sub"><strong>Hold</strong> to open — a tap will not, so a '
+            'phone in a pocket cannot. Unlocks for a few seconds, then locks '
+            'itself.</p></div>'
         )
     if lighting:
         buttons = "".join(
-            f'<button type="button" class="light" data-light="{t["id"]}">'
+            f'<button type="button" class="light{" hold" if t.get("hold") else ""}" '
+            f'data-light="{int(t["id"])}">'
             f'{e(t.get("duration") or t.get("name") or "Lights on")}</button>'
             for t in lighting
         )
+        long_note = (
+            '<p class="sub"><strong>Hold</strong> the longer ones — lighting the '
+            'building until this evening should take more than a brush against a '
+            'pocket.</p>'
+            if any(t.get("hold") for t in lighting) else ""
+        )
         sections.append(
-            f'<div><h2 style="margin-top:0">Hallway lights</h2><div class="tap">{buttons}</div></div>'
+            f'<div><h2 style="margin-top:0">Hallway lights</h2>'
+            f'<div class="tap">{buttons}</div>{long_note}</div>'
         )
 
     return f"""
@@ -116,14 +126,23 @@ function guard(button, run){{
     finally {{ button.disabled = false; button.textContent = label; window.__busy = false; }}
   }};
 }}
-document.querySelectorAll('.door').forEach(b => b.addEventListener('click', guard(b, async () => {{
+// Doors are hold-to-open; see holdToAct. Lights stay a plain tap -- a corridor
+// lighting up by accident costs nothing and switches itself off.
+document.querySelectorAll('.door').forEach(b => holdToAct(b, guard(b, async () => {{
   const out = await withVerification(() => api('POST', '/doors/' + b.dataset.door + '/unlock'));
   toast(out.lights ? out.door + ' is open — ' + out.lights : out.door + ' is open', true);
 }})));
-document.querySelectorAll('.light').forEach(b => b.addEventListener('click', guard(b, async () => {{
-  await api('POST', '/lighting/' + b.dataset.light);
-  toast('Lights on', true);
-}})));
+// A long action -- the six-hour maintenance one -- is as expensive to fire by
+// accident as a door, so it holds too. The short corridor triggers stay a tap:
+// ten minutes of light costs nothing and switches itself off.
+document.querySelectorAll('.light').forEach(b => {{
+  const run = guard(b, async () => {{
+    await api('POST', '/lighting/' + b.dataset.light);
+    toast('Lights on', true);
+  }});
+  if (b.classList.contains('hold')) holdToAct(b, run);
+  else b.addEventListener('click', run);
+}});
 </script>"""
 
 

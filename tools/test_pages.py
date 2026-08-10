@@ -32,6 +32,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from bms.auth import User  # noqa: E402
+from bms.tenant_page import render as render_tenant  # noqa: E402
 from bms.ui import pages  # noqa: E402
 
 SCRIPT_RE = re.compile(r"<script[^>]*>(.*?)</script>", re.S)
@@ -72,7 +73,8 @@ PAGES = [
         ADMIN, [DEVICE], RECONCILE, {"temperature_f": 88.0, "humidity_pct": 30.0,
                                      "source": "open-meteo"},
         doors=[{"id": 18, "name": HOSTILE}],
-        lighting=[{"id": 6, "name": "Floor 3", "duration": "10 minutes"}])),
+        lighting=[{"id": 6, "name": "Floor 3", "duration": "10 minutes", "hold": False},
+                  {"id": 12, "name": "Maintenance", "duration": "6 hours", "hold": True}])),
     ("dashboard (tenant, no devices)", lambda: pages.dashboard(TENANT, [], None)),
     ("device_detail", lambda: pages.device_detail(
         ADMIN, {**DEVICE, "name": HOSTILE}, [{"id": 1, "name": HOSTILE}], 1, {},
@@ -101,6 +103,11 @@ PAGES = [
                  "dates": ["2026-07-04"]}],
         [], 2026, known_zones=["floor-3"],
         devices=[{"device_id": 326, "name": "Suite 326"}])),
+    ("tenant page", lambda: render_tenant(
+        326, "Suite 326", {"space_temp": 73.4}, passkeys_available=True,
+        has_passkey=True, doors=[{"id": 18, "name": HOSTILE}],
+        lighting=[{"id": 6, "duration": "10 minutes", "hold": False},
+                  {"id": 12, "duration": "6 hours", "hold": True}])),
     ("system", lambda: pages.system(
         ADMIN, {"devices_total": 16, "devices_online": 15, "poll_interval_seconds": 30},
         RECONCILE,
@@ -166,6 +173,37 @@ def check_scripts(name: str, html_text: str, node: str | None) -> None:
         check(proc.returncode == 0, label, proc.stderr)
 
 
+def check_doors_are_held(name: str, html_text: str) -> None:
+    """A door button must be hold-to-open, never a plain click.
+
+    The server already refuses an unlock without a passkey assertion inside its
+    verification window, so a cold tap cannot open anything. The gap is the
+    window itself: it exists so that unlocking a gate, pocketing the phone and
+    walking to the entrance does not demand a second face scan -- which is
+    precisely the interval during which the phone is in a pocket. A hold is what
+    keeps a stray contact through fabric from being an unlock.
+
+    Asserted here because it is invisible from the outside: a door wired back to
+    `addEventListener('click', ...)` looks identical, works when tested by hand,
+    and quietly reopens the hole.
+    """
+    if 'class="door"' not in html_text:
+        return
+    check("holdToAct(b" in html_text, f"{name}: door buttons are hold-to-open")
+    check("'.door').forEach(b => b.addEventListener('click'" not in html_text,
+          f"{name}: no door wired to a plain click")
+
+    # Lighting splits by cost rather than being all one or the other. Six hours of
+    # building-wide light is as expensive to fire by accident as a door; ten
+    # minutes of corridor light is not, and making that hold too would train
+    # people to hold everything.
+    if 'class="light' in html_text:
+        check('class="light hold"' in html_text,
+              f"{name}: a long lighting action is hold-gated")
+        check('class="light"' in html_text,
+              f"{name}: a short lighting action stays a plain tap")
+
+
 def main() -> int:
     node = shutil.which("node")
     if node is None:
@@ -190,6 +228,7 @@ def main() -> int:
             check(False, f"{name}: escapes operator-supplied names",
                   "an unescaped name reached the page")
 
+        check_doors_are_held(name, html_text)
         check_scripts(name, html_text, node)
 
     failures = sum(1 for ok, _ in results if not ok)

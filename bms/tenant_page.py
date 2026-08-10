@@ -20,7 +20,22 @@ a few hours of conditioning, not a floor left running all weekend.
 
 from __future__ import annotations
 
+from html import escape
+
 from .passkey_js import PASSKEY_JS
+
+
+def e(value) -> str:
+    """Escape for HTML.
+
+    The operator UI has always done this and this page never did. Door names come
+    from `config/devices.yaml`, suite names from the same, and the lighting
+    duration text straight off the access panel -- none of it typed by a tenant,
+    but all of it free text that an ampersand is enough to break. A door called
+    "Smith & Sons" rendered invalid markup, and the page that opens doors is a
+    poor place to be relaxed about it.
+    """
+    return escape("" if value is None else str(value), quote=True)
 from .ui.layout import FAVICON
 
 # Offered durations. Kept short and legible; the device caps at 1080 minutes but
@@ -112,21 +127,25 @@ def render(device_id: int, name: str, state: dict,
     door_section = ""
     if doors:
         door_buttons = "".join(
-            f'<button type="button" class="door" data-door="{d["id"]}">{d["name"]}</button>'
+            f'<button type="button" class="door" data-door="{int(d["id"])}">'
+            f'{e(d["name"])}</button>'
             for d in doors
         )
         door_section = (
             '<h2>Open a door</h2>'
             f'<div class="grid">{door_buttons}</div>'
-            '<p class="hint">Unlocks for a few seconds, then locks itself. '
-            'Your floor lights come on too.</p>'
+            '<p class="hint"><b>Press and hold</b> to open — a quick tap will '
+            'not, so the phone in your pocket cannot open a door by accident. '
+            'Unlocks for a few seconds, then locks itself. Your floor lights '
+            'come on too.</p>'
         )
 
     light_section = ""
     if lighting:
         light_buttons = "".join(
-            f'<button type="button" class="light" data-light="{t["id"]}">'
-            f'{t["duration"] or "Lights on"}</button>'
+            f'<button type="button" class="light{" hold" if t.get("hold") else ""}" '
+            f'data-light="{int(t["id"])}">'
+            f'{e(t["duration"] or "Lights on")}</button>'
             for t in lighting
         )
         light_section = (
@@ -153,7 +172,7 @@ def render(device_id: int, name: str, state: dict,
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
 <meta name="theme-color" content="#111">
-<title>{name} — comfort</title>
+<title>{e(name)} — comfort</title>
 <link rel="icon" href="{FAVICON}">
 <style>
  *{{box-sizing:border-box}}
@@ -174,6 +193,16 @@ def render(device_id: int, name: str, state: dict,
          -webkit-tap-highlight-color:transparent;min-height:56px}}
  button:active{{transform:scale(.97)}}
  button[disabled]{{opacity:.5}}
+ /* Doors are hold-to-open. The fill sweeping across says why a tap did nothing
+    far better than the sentence under the buttons does. */
+ .door{{position:relative;overflow:hidden;touch-action:none;
+        user-select:none;-webkit-user-select:none}}
+ .door.holding{{border-color:#1a73e8}}
+ .door.holding::before{{content:'';position:absolute;inset:0;transform-origin:left;
+   background:rgba(26,115,232,.18);animation:hold-fill 700ms linear forwards;z-index:-1}}
+ @keyframes hold-fill{{from{{transform:scaleX(0)}}to{{transform:scaleX(1)}}}}
+ @media(prefers-reduced-motion:reduce){{
+   .door.holding::before{{animation:none;transform:scaleX(1)}}}}
  .stop{{grid-column:1/-1;border-color:#f0c0bd;color:#c5221f;margin-top:.25rem}}
  .hint{{font-size:.85rem;color:#666;margin:.6rem 0 0}}
  .foot{{margin-top:2rem;text-align:center;font-size:.9rem;color:#666}}
@@ -192,7 +221,7 @@ def render(device_id: int, name: str, state: dict,
  }}
 </style>
 
-<h1>{name}</h1>
+<h1>{e(name)}</h1>
 <p class="sub">Heading in? Start the air early.</p>
 
 <div class="card {status_class}">
@@ -291,7 +320,11 @@ async function post(path) {{
   return res.json();
 }}
 
-document.querySelectorAll('.door').forEach(b => b.addEventListener('click', async () => {{
+// Hold rather than tap: see holdToAct. A tap cannot open a door from a pocket
+// anyway -- the server would demand a Face ID a pocket cannot pass -- but inside
+// the verification window it could, and that window exists precisely for the
+// walk from the gate to the entrance with the phone put away.
+document.querySelectorAll('.door').forEach(b => holdToAct(b, async () => {{
   busy(true);
   msg.className = ''; msg.textContent = '';
   try {{
@@ -313,16 +346,22 @@ document.querySelectorAll('.door').forEach(b => b.addEventListener('click', asyn
   busy(false);
 }}));
 
-document.querySelectorAll('.light').forEach(b => b.addEventListener('click', async () => {{
-  busy(true);
-  msg.className = ''; msg.textContent = '';
-  try {{
-    await post('/lighting/' + b.dataset.light);
-    msg.className = 'ok'; msg.textContent = 'Lights on.';
-  }} catch (err) {{
-    msg.className = 'err'; msg.textContent = 'Could not turn the lights on.';
-  }}
-  busy(false);
-}}));
+// The six-hour maintenance action is as expensive to fire by accident as a
+// door, so it holds too. Short corridor triggers stay a tap.
+document.querySelectorAll('.light').forEach(b => {{
+  const fire = async () => {{
+    busy(true);
+    msg.className = ''; msg.textContent = '';
+    try {{
+      await post('/lighting/' + b.dataset.light);
+      msg.className = 'ok'; msg.textContent = 'Lights on.';
+    }} catch (err) {{
+      msg.className = 'err'; msg.textContent = 'Could not turn the lights on.';
+    }}
+    busy(false);
+  }};
+  if (b.classList.contains('hold')) holdToAct(b, fire);
+  else b.addEventListener('click', fire);
+}});
 </script>
 """

@@ -85,7 +85,21 @@ label{font-size:.85rem;color:var(--muted);display:block;margin-bottom:.25rem}
    button used everywhere else. */
 .tap{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr))}
 .tap button{min-height:56px;font-size:1rem;font-weight:600;
-            -webkit-tap-highlight-color:transparent}
+            -webkit-tap-highlight-color:transparent;
+            position:relative;overflow:hidden;touch-action:none;
+            user-select:none;-webkit-user-select:none}
+/* Doors are hold-to-open. The fill sweeping across is the whole explanation of
+   why a tap did nothing -- nobody reads the hint under the buttons, but everyone
+   understands a bar that starts moving and stops when they let go. */
+.tap button.holding{border-color:var(--accent)}
+.tap button.holding::before{
+  content:'';position:absolute;inset:0;transform-origin:left;
+  background:color-mix(in srgb,var(--accent) 22%,transparent);
+  animation:hold-fill 700ms linear forwards;z-index:-1}
+@keyframes hold-fill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@media(prefers-reduced-motion:reduce){
+  .tap button.holding::before{animation:none;transform:scaleX(1);
+    background:color-mix(in srgb,var(--accent) 14%,transparent)}}
 .big{font-size:2rem;font-weight:650;line-height:1.1;font-variant-numeric:tabular-nums}
 .sub{color:var(--muted);font-size:.85rem}
 .empty{color:var(--muted);padding:1.5rem 0;text-align:center}

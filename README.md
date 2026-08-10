@@ -538,6 +538,27 @@ which other devices exist.
 Passwords use scrypt. Sessions are server-side and revocable; changing a password
 invalidates them. Login is throttled per username *and* client address.
 
+### A door needs a deliberate press
+
+Unlock is gated on a passkey assertion — Face ID or a fingerprint — and that
+assertion is good for 90 seconds so that opening a garage gate, parking and
+walking to the entrance does not ask twice. Those 90 seconds are also the only
+interval in which a phone in a pocket could open something: outside the window a
+stray tap gets a 401 and raises a biometric prompt no pocket can pass.
+
+So the door buttons are **hold to open**, not tap. Roughly ¾ of a second, with a
+fill sweeping across the button, cancelled by release or by the contact moving
+more than a few pixels — fabric drags across a screen rather than resting still
+on one control. It costs the person at the door nothing: they were pressing the
+button anyway.
+
+Lighting splits by cost. A ten-minute corridor trigger stays a plain tap, because
+firing one by accident is free and it switches itself off. Anything from thirty
+minutes upward — the six-hour maintenance action that lights the building until
+evening — holds like a door. That threshold is read from the panel's own
+configured duration rather than from the button's name, and an action whose
+duration could not be read counts as long.
+
 ### Nobody else gets to know your password
 
 Accounts are created by someone other than their owner, which means the creator

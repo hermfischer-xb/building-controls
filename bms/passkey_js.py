@@ -81,6 +81,67 @@ async function passkeyVerify() {
   });
 }
 
+// Hold-to-open, for buttons that physically open something.
+//
+// A cold tap cannot open a door: the server refuses without a passkey assertion
+// inside its verification window, and the Face ID prompt that follows is not
+// something a pocket can pass. The gap is the window itself -- unlock the garage
+// gate, put the phone away, walk to the entrance, and for those seconds a stray
+// contact through fabric is a real unlock with nothing further to stop it. That
+// is precisely when the phone is in a pocket, by design.
+//
+// So the door buttons want a deliberate hold rather than a tap. It costs the
+// legitimate user nothing -- they are already pressing the button, they just keep
+// pressing -- and a pocket produces brief, smearing contacts that do not hold
+// still on one element for the better part of a second.
+//
+// Cancelled by movement as well as by release, since fabric drags across a screen
+// rather than resting on it.
+const HOLD_MS = 700;
+const HOLD_SLOP_PX = 12;
+
+function holdToAct(button, run, label) {
+  let timer = null, start = null, fired = false;
+  const original = label || button.textContent;
+
+  const reset = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    start = null;
+    button.classList.remove('holding');
+    button.style.removeProperty('--hold');
+    if (!fired) button.textContent = original;
+  };
+
+  button.addEventListener('pointerdown', (ev) => {
+    if (button.disabled) return;
+    fired = false;
+    start = {x: ev.clientX, y: ev.clientY};
+    button.classList.add('holding');
+    button.textContent = 'Hold…';
+    // Keep receiving move/up even if the finger slides off the element.
+    if (button.setPointerCapture) { try { button.setPointerCapture(ev.pointerId); } catch (e) {} }
+    timer = setTimeout(() => {
+      fired = true;
+      reset();
+      run();
+    }, HOLD_MS);
+  });
+
+  button.addEventListener('pointermove', (ev) => {
+    if (!start) return;
+    if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > HOLD_SLOP_PX) reset();
+  });
+
+  for (const name of ['pointerup', 'pointercancel', 'pointerleave']) {
+    button.addEventListener(name, reset);
+  }
+  // A quick tap is not an error, it is someone who does not know yet.
+  button.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    if (!fired && typeof toast === 'function') toast('Hold the button to open', false);
+  });
+}
+
 // Run an action that needs a verified person present. Verifies first if the
 // server says so, then retries once -- so the common path is a single tap and
 // the step-up only appears when it is actually needed.

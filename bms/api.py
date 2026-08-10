@@ -51,6 +51,13 @@ log = logging.getLogger(__name__)
 # wait on a device that is not answering.
 ACCESS_UI_BUDGET = 3.0
 
+# A lighting action at or above this needs a deliberate press rather than a tap,
+# the same as a door. Ten minutes of corridor light fired by accident costs
+# nothing and switches itself off; the six-hour maintenance action lights the
+# whole building until the evening, which is real money and someone noticing.
+# Thirty minutes is the line between the two, with nothing configured near it.
+LONG_LIGHTING_SECONDS = 30 * 60
+
 
 class WriteRequest(BaseModel):
     value: float | int | bool = Field(description="value to write")
@@ -958,10 +965,17 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
             # A panel that did not answer is different -- the action probably
             # still exists, firing it does not depend on the inventory, and a
             # generic label claims no duration the hardware might not be set to.
+            seconds = dev.duration_seconds if dev else None
             lighting.append({
                 "id": cfg_t.id,
                 "name": dev.name if dev else "Lights on",
                 "duration": dev.duration_text if dev else None,
+                # Decided here rather than in each page, so the tenant page and
+                # the dashboard cannot disagree about which buttons are cheap.
+                # Unknown counts as long: that only happens when the panel did
+                # not answer, and guessing "cheap" about an action whose cost we
+                # could not read is the wrong way to be wrong.
+                "hold": seconds is None or seconds >= LONG_LIGHTING_SECONDS,
             })
 
         return {"doors": doors, "lighting": lighting}
