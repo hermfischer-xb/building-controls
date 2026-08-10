@@ -94,10 +94,13 @@ global.fetch = async (path, opts) => {
 // and the step-up appears broken on a newer Node while passing on an older one.
 // A test whose verdict depends on the runtime's version is worse than no test.
 //
-// `global` rather than `globalThis` for the same reason, pointing the other way:
-// globalThis arrived in Node 12 and the gateway machine runs Node 10, where it
-// is a ReferenceError that takes the whole harness down before a single check.
-// In Node the two are the same object, so this satisfies both machines.
+// `global` rather than `globalThis` because in Node they are the same object and
+// `global` has been there since long before either. That distinction mattered
+// literally: the gateway machine ran Node 10 until this was written, where
+// globalThis is a ReferenceError that takes the harness down before a single
+// check runs. Both machines are current now, so nothing here depends on it any
+// more -- but the harness should not be the thing that decides which runtimes
+// this repo can be tested on.
 Object.defineProperty(global, 'navigator', {
   configurable: true,
   value: {credentials: {get: async () => {
