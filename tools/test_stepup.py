@@ -93,7 +93,12 @@ global.fetch = async (path, opts) => {
 // silently does nothing there -- the stub never takes, credentials is undefined,
 // and the step-up appears broken on a newer Node while passing on an older one.
 // A test whose verdict depends on the runtime's version is worse than no test.
-Object.defineProperty(globalThis, 'navigator', {
+//
+// `global` rather than `globalThis` for the same reason, pointing the other way:
+// globalThis arrived in Node 12 and the gateway machine runs Node 10, where it
+// is a ReferenceError that takes the whole harness down before a single check.
+// In Node the two are the same object, so this satisfies both machines.
+Object.defineProperty(global, 'navigator', {
   configurable: true,
   value: {credentials: {get: async () => {
     credentialsGet++;
