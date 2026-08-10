@@ -84,14 +84,24 @@ label{font-size:.85rem;color:var(--muted);display:block;margin-bottom:.25rem}
    dark, so they get a full-width 56px target rather than the compact desktop
    button used everywhere else. */
 .tap{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr))}
+/* touch-callout matters more than it looks: iOS starts its own press-and-hold
+   gesture at about 500ms and fires pointercancel at us when it does, which is
+   before a 700ms hold can finish. Without this, holding a door does nothing and
+   the phone is the one cancelling, not the code.
+   isolation:isolate makes the button a stacking context so the -1 fill below
+   paints above the button's background instead of behind it. */
 .tap button{min-height:56px;font-size:1rem;font-weight:600;
-            -webkit-tap-highlight-color:transparent;
-            position:relative;overflow:hidden;touch-action:none;
+            -webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;
+            position:relative;overflow:hidden;touch-action:none;isolation:isolate;
             user-select:none;-webkit-user-select:none}
 /* Doors are hold-to-open. The fill sweeping across is the whole explanation of
    why a tap did nothing -- nobody reads the hint under the buttons, but everyone
    understands a bar that starts moving and stops when they let go. */
 .tap button.holding{border-color:var(--accent)}
+/* Armed: the hold is satisfied and letting go will act. Solid rather than
+   filling, so "keep holding" and "you can let go now" do not look alike. */
+.tap button.armed{border-color:var(--accent);
+                  background:color-mix(in srgb,var(--accent) 30%,transparent)}
 .tap button.holding::before{
   content:'';position:absolute;inset:0;transform-origin:left;
   background:color-mix(in srgb,var(--accent) 22%,transparent);
@@ -305,6 +315,14 @@ def page(title: str, user: Any, body: str, active: str = "") -> str:
 <title>{e(title)} · building-controls</title>
 <link rel="icon" href="{FAVICON}">
 <style>{CSS}{ICON_CSS}</style>
+<!-- The shared helpers are defined before <main>, not after it, because a card's
+     own inline script may *call* one while the page parses rather than only from
+     inside a handler. holdToAct is the case that proved it: wiring the door
+     buttons calls it immediately, and with this block below <main> the call threw
+     ReferenceError, so no button on the card was wired at all -- doors and lights
+     both silently dead, with a focus ring as the only sign anything happened.
+     Referencing a helper from inside a callback survives either order, which is
+     why this went unnoticed until a button needed one at parse time. -->
 <header><div class="bar">
   <span class="brand">building-controls</span>
   <nav>{links}</nav>
@@ -313,7 +331,7 @@ def page(title: str, user: Any, body: str, active: str = "") -> str:
     <button type="submit" style="padding:.3rem .7rem;font-size:.85rem">Sign out</button>
   </form>
 </div></header>
+<script>{JS}{PASSKEY_JS}</script>
 <main>{body}</main>
 <div id="toast"></div>
-<script>{JS}{PASSKEY_JS}</script>
 """

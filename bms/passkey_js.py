@@ -64,7 +64,20 @@ async function passkeyVerify() {
   options.challenge = b64urlToBytes(options.challenge);
   (options.allowCredentials || []).forEach(c => { c.id = b64urlToBytes(c.id); });
 
-  const cred = await navigator.credentials.get({ publicKey: options });
+  let cred;
+  try {
+    cred = await navigator.credentials.get({ publicKey: options });
+  } catch (err) {
+    // Should not happen now that the action fires from a real gesture, but if
+    // WebKit refuses again the person gets an instruction rather than a sentence
+    // about document focus, which describes nothing they can see.
+    if (/not focused|user gesture|user activation/i.test(err.message || '')) {
+      const e = new Error('Tap the screen once, then hold the button again.');
+      e.code = 'not_focused';
+      throw e;
+    }
+    throw err;
+  }
   return api('POST', '/passkeys/verify', {
     credential: {
       id: cred.id,
@@ -98,16 +111,37 @@ async function passkeyVerify() {
 // Cancelled by movement as well as by release, since fabric drags across a screen
 // rather than resting on it.
 const HOLD_MS = 700;
-const HOLD_SLOP_PX = 12;
+// A thumb resting on glass is not still. The contact patch is wider than the
+// reported point, and the point wanders as finger pressure changes -- over the
+// better part of a second it drifts well past a dozen pixels without the person
+// moving at all. Twelve px cancelled honest presses. Twenty-four is still far
+// short of a deliberate drag across a 56px button, which is what this is for.
+const HOLD_SLOP_PX = 24;
+// Movement in the first moments is the press landing, not a smear. Sampling
+// only after the finger has settled stops a hold from being cancelled by the
+// act of starting it.
+const HOLD_SETTLE_MS = 120;
 
+// The hold arms the button; releasing it is what acts.
+//
+// Firing from inside the timer looks equivalent and is not. Opening a door ends
+// in navigator.credentials.get(), and WebKit will only raise a Face ID sheet
+// while the page holds user activation -- which a setTimeout callback does not.
+// It refuses with "the document is not focused", a sentence that tells the
+// person holding the phone nothing at all. A pointerup handler is a real
+// gesture, so the sheet appears.
+//
+// Costs nothing in safety: the press must still survive HOLD_MS without
+// drifting, and a pocket that manages that must then also let go.
 function holdToAct(button, run, label) {
-  let timer = null, start = null, fired = false;
+  let timer = null, start = null, fired = false, armed = false, downAt = 0, ended = null;
   const original = label || button.textContent;
 
   const reset = () => {
     if (timer) { clearTimeout(timer); timer = null; }
     start = null;
-    button.classList.remove('holding');
+    armed = false;
+    button.classList.remove('holding', 'armed');
     button.style.removeProperty('--hold');
     if (!fired) button.textContent = original;
   };
@@ -115,30 +149,55 @@ function holdToAct(button, run, label) {
   button.addEventListener('pointerdown', (ev) => {
     if (button.disabled) return;
     fired = false;
+    downAt = Date.now();
     start = {x: ev.clientX, y: ev.clientY};
     button.classList.add('holding');
     button.textContent = 'Hold…';
     // Keep receiving move/up even if the finger slides off the element.
     if (button.setPointerCapture) { try { button.setPointerCapture(ev.pointerId); } catch (e) {} }
     timer = setTimeout(() => {
-      fired = true;
-      reset();
-      run();
+      timer = null;
+      armed = true;
+      button.classList.add('armed');
+      button.textContent = 'Release to open';
     }, HOLD_MS);
   });
 
   button.addEventListener('pointermove', (ev) => {
     if (!start) return;
-    if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > HOLD_SLOP_PX) reset();
+    if (Date.now() - downAt < HOLD_SETTLE_MS) return;
+    if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > HOLD_SLOP_PX) {
+      ended = 'drift';
+      reset();
+    }
   });
 
-  for (const name of ['pointerup', 'pointercancel', 'pointerleave']) {
-    button.addEventListener(name, reset);
-  }
-  // A quick tap is not an error, it is someone who does not know yet.
+  // Not pointerleave. With the pointer captured above, the finger sliding past
+  // the edge keeps sending events here and the slop check already judges it; a
+  // leave that arrives anyway is a boundary artefact, and treating it as release
+  // cancels a press that never ended.
+  button.addEventListener('pointerup', (ev) => {
+    ended = ev.type;
+    if (!armed) { reset(); return; }
+    // Still inside the gesture here, which is the whole point. run() is called
+    // before reset() so `fired` is set first and the label is not restored
+    // underneath the action.
+    fired = true;
+    reset();
+    run();
+  });
+  button.addEventListener('pointercancel', (ev) => { ended = ev.type; reset(); });
+  // A quick tap is not an error, it is someone who does not know yet -- and if
+  // the hold was long enough to be a real attempt, saying what stopped it beats
+  // repeating the same hint at someone who is already doing as they were told.
   button.addEventListener('click', (ev) => {
     ev.preventDefault();
-    if (!fired && typeof toast === 'function') toast('Hold the button to open', false);
+    if (fired || typeof toast !== 'function') return;
+    const held = Date.now() - downAt;
+    toast(ended === 'drift' ? 'Keep still while holding'
+        : ended === 'pointercancel' ? 'The phone cancelled that press — hold again'
+        : held >= HOLD_MS ? 'That press did not register — hold again'
+        : 'Hold the button, then let go', false);
   });
 }
 

@@ -134,8 +134,8 @@ def render(device_id: int, name: str, state: dict,
         door_section = (
             '<h2>Open a door</h2>'
             f'<div class="grid">{door_buttons}</div>'
-            '<p class="hint"><b>Press and hold</b> to open — a quick tap will '
-            'not, so the phone in your pocket cannot open a door by accident. '
+            '<p class="hint"><b>Press and hold, then let go</b> — a quick tap '
+            'will not, so the phone in your pocket cannot open a door by accident. '
             'Unlocks for a few seconds, then locks itself. Your floor lights '
             'come on too.</p>'
         )
@@ -194,15 +194,25 @@ def render(device_id: int, name: str, state: dict,
  button:active{{transform:scale(.97)}}
  button[disabled]{{opacity:.5}}
  /* Doors are hold-to-open. The fill sweeping across says why a tap did nothing
-    far better than the sentence under the buttons does. */
- .door{{position:relative;overflow:hidden;touch-action:none;
+    far better than the sentence under the buttons does.
+    The long lighting action holds too, so it needs all of this as well -- wired
+    to holdToAct but styled only as .door, it held with no fill and no touch
+    handling, which reads exactly like a dead button.
+    isolation:isolate makes the button a stacking context so the -1 fill paints
+    above its background rather than behind it; -webkit-touch-callout stops iOS
+    taking the press for its own gesture partway through the hold. */
+ .door,.light.hold{{position:relative;overflow:hidden;touch-action:none;
+        isolation:isolate;-webkit-touch-callout:none;
         user-select:none;-webkit-user-select:none}}
- .door.holding{{border-color:#1a73e8}}
- .door.holding::before{{content:'';position:absolute;inset:0;transform-origin:left;
+ .door.holding,.light.hold.holding{{border-color:#1a73e8}}
+ .door.holding::before,.light.hold.holding::before{{
+   content:'';position:absolute;inset:0;transform-origin:left;
    background:rgba(26,115,232,.18);animation:hold-fill 700ms linear forwards;z-index:-1}}
+ .door.armed,.light.hold.armed{{border-color:#1a73e8;background:rgba(26,115,232,.3)}}
  @keyframes hold-fill{{from{{transform:scaleX(0)}}to{{transform:scaleX(1)}}}}
  @media(prefers-reduced-motion:reduce){{
-   .door.holding::before{{animation:none;transform:scaleX(1)}}}}
+   .door.holding::before,.light.hold.holding::before{{
+     animation:none;transform:scaleX(1)}}}}
  .stop{{grid-column:1/-1;border-color:#f0c0bd;color:#c5221f;margin-top:.25rem}}
  .hint{{font-size:.85rem;color:#666;margin:.6rem 0 0}}
  .foot{{margin-top:2rem;text-align:center;font-size:.9rem;color:#666}}

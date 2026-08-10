@@ -22,6 +22,7 @@ still run.
 from __future__ import annotations
 
 import html.parser
+import json
 import pathlib
 import re
 import shutil
@@ -173,6 +174,98 @@ def check_scripts(name: str, html_text: str, node: str | None) -> None:
         check(proc.returncode == 0, label, proc.stderr)
 
 
+WIRING_HARNESS = """
+// Each <script> in a page is compiled separately but shares one global, so a
+// helper defined in a later block does not exist when an earlier block *runs*.
+// vm reproduces exactly that; concatenating the sources would not, and would
+// have declared this page healthy.
+const vm = require('vm');
+const scripts = SCRIPTS_JSON;
+
+const el = () => ({
+  addEventListener(){}, removeEventListener(){}, setPointerCapture(){},
+  classList:{add(){}, remove(){}, contains(){ return false; }, toggle(){}},
+  style:{removeProperty(){}, setProperty(){}}, dataset:{door:'1', light:'1', id:'1'},
+  textContent:'', innerHTML:'', value:'', disabled:false, checked:false,
+  querySelector(){ return el(); }, querySelectorAll(){ return []; },
+  appendChild(){}, remove(){}, focus(){}, closest(){ return null; },
+  getAttribute(){ return null; }, setAttribute(){}
+});
+// Timers are inert on purpose. Only top-level execution is under test, and a
+// page that starts a refresh interval would otherwise keep node alive forever.
+const noTimer = () => 0;
+const sandbox = {
+  console, require, JSON, Math,
+  setTimeout: noTimer, clearTimeout: noTimer,
+  setInterval: noTimer, clearInterval: noTimer,
+  document: {
+    querySelectorAll: () => [el(), el()], querySelector: () => el(),
+    getElementById: () => el(), createElement: () => el(),
+    addEventListener(){}, body: el(), documentElement: el(), cookie: ''
+  },
+  window: {
+    addEventListener(){}, location:{pathname:'/', href:'/', reload(){}},
+    matchMedia: () => ({matches:false, addEventListener(){}, addListener(){}}),
+    localStorage:{getItem(){ return null; }, setItem(){}, removeItem(){}}
+  },
+  navigator: {credentials:{}}, location:{pathname:'/', href:'/', reload(){}},
+  localStorage:{getItem(){ return null; }, setItem(){}, removeItem(){}},
+  fetch: async () => ({ok:true, status:200, json: async () => ({})}),
+  btoa: s => Buffer.from(s, 'binary').toString('base64'),
+  atob: s => Buffer.from(s, 'base64').toString('binary'),
+  PublicKeyCredential: function(){}, Uint8Array, Buffer, Date, Error, Promise
+};
+sandbox.window.document = sandbox.document;
+vm.createContext(sandbox);
+
+const errors = [];
+scripts.forEach((src, i) => {
+  try { vm.runInContext(src, sandbox, {filename: 'script' + i + '.js'}); }
+  catch (err) { errors.push({index: i, name: err.name, message: err.message}); }
+});
+console.log(JSON.stringify(errors));
+// Nothing here should outlive the run; leave nothing for node to wait on.
+process.exit(0);
+"""
+
+
+def check_wiring_runs(name: str, html_text: str, node: str | None) -> None:
+    """The page's own scripts must survive being *run*, not merely parsed.
+
+    `node --check` proved every block was syntactically valid while the dashboard
+    was completely dead: the access card calls `holdToAct(...)` as it wires the
+    buttons, and the block defining it was emitted after `<main>`. The call threw
+    ReferenceError, the rest of that block never ran, and so no door and no light
+    was wired to anything. It parsed perfectly. It rendered perfectly. Every
+    button was inert, and the only visible symptom was a focus ring.
+
+    A helper named inside a handler survives either order, because it resolves
+    when the handler fires. That is why this hid for so long -- it takes a helper
+    needed at parse time to expose it, and then it takes down the whole block.
+    """
+    if node is None:
+        return
+    scripts = [s for s in SCRIPT_RE.findall(html_text) if s.strip()]
+    if not scripts:
+        return
+    source = WIRING_HARNESS.replace("SCRIPTS_JSON", json.dumps(scripts))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "wiring.js"
+        path.write_text(source)
+        proc = subprocess.run([node, str(path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        check(False, f"{name}: scripts run", proc.stderr.strip()[:400])
+        return
+    errors = json.loads(proc.stdout.strip().splitlines()[-1])
+    # Only undefined identifiers are judged. A stub DOM cannot satisfy every page,
+    # and failing on a TypeError from a missing stub property would make this
+    # test about the harness rather than about the page.
+    missing = [f"script {e['index'] + 1}: {e['message']}"
+               for e in errors if e["name"] == "ReferenceError"]
+    check(not missing, f"{name}: every helper a script calls is already defined",
+          "\n".join(missing))
+
+
 def check_doors_are_held(name: str, html_text: str) -> None:
     """A door button must be hold-to-open, never a plain click.
 
@@ -230,6 +323,7 @@ def main() -> int:
 
         check_doors_are_held(name, html_text)
         check_scripts(name, html_text, node)
+        check_wiring_runs(name, html_text, node)
 
     failures = sum(1 for ok, _ in results if not ok)
     print(f"\n{'ALL PASS' if not failures else f'{failures} FAILURE(S)'} "

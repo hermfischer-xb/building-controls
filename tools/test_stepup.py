@@ -116,6 +116,91 @@ PASSKEY_JS
 """
 
 
+HOLD_HARNESS = """
+// A button that records what was wired to it and can be driven like a finger.
+function makeButton() {
+  const listeners = {};
+  return {
+    textContent: 'Front door', disabled: false,
+    classList: {
+      _s: {},
+      add(...c) { c.forEach(x => { this._s[x] = true; }); },
+      remove(...c) { c.forEach(x => { delete this._s[x]; }); },
+      contains(c) { return !!this._s[c]; }
+    },
+    style: {removeProperty(){}, setProperty(){}},
+    setPointerCapture() {},
+    addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); },
+    dispatch(name, ev) {
+      (listeners[name] || []).forEach(fn => fn(Object.assign(
+        {type: name, preventDefault(){}, clientX: 0, clientY: 0, pointerId: 1}, ev || {})));
+    }
+  };
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+PASSKEY_JS
+
+(async () => {
+  const out = {};
+
+  // A full press: down, wait past the threshold, release.
+  {
+    const b = makeButton();
+    let firedDuring = null;
+    holdToAct(b, () => { firedDuring = phase; });
+    var phase = 'holding';
+    b.dispatch('pointerdown');
+    await sleep(HOLD_MS + 150);
+    out.firedFromTimer = firedDuring;          // must stay null
+    out.armedLabel = b.textContent;            // must invite a release
+    phase = 'pointerup';
+    b.dispatch('pointerup');
+    out.firedFromRelease = firedDuring;        // must be 'pointerup'
+  }
+
+  // Released too early: nothing happens.
+  {
+    const b = makeButton();
+    let ran = 0;
+    holdToAct(b, () => { ran++; });
+    b.dispatch('pointerdown');
+    await sleep(HOLD_MS / 3);
+    b.dispatch('pointerup');
+    await sleep(HOLD_MS);
+    out.shortPressRan = ran;
+  }
+
+  // Dragged across the button, the way fabric does: nothing happens.
+  {
+    const b = makeButton();
+    let ran = 0;
+    holdToAct(b, () => { ran++; });
+    b.dispatch('pointerdown');
+    await sleep(200);
+    b.dispatch('pointermove', {clientX: 200, clientY: 0});
+    await sleep(HOLD_MS);
+    b.dispatch('pointerup');
+    out.smearRan = ran;
+  }
+
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})();
+"""
+
+
+def run_hold(node: str) -> dict:
+    source = HOLD_HARNESS.replace("PASSKEY_JS", PASSKEY_JS)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hold.js"
+        path.write_text(source)
+        proc = subprocess.run([node, str(path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SystemExit(f"hold harness failed to run:\n{proc.stderr}")
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
 def run(node: str, scenario: dict) -> dict:
     source = (HARNESS
               .replace("SCENARIO", json.dumps(scenario))
@@ -151,6 +236,22 @@ def main() -> int:
     check(got["unlockCalls"] == 2, "the unlock was retried after verifying")
     check(got["error"] is None, "no error reached the user")
     check(bool(got["result"] and got["result"].get("unlocked")), "the door opened")
+
+    # Firing from the hold timer instead looks identical and is not: WebKit
+    # raises a Face ID sheet only while the page holds user activation, which a
+    # setTimeout callback does not have. It refused with "the document is not
+    # focused" and the door stayed shut. Nothing about the source says this, so
+    # it is exactly the kind of thing a later tidy-up puts back.
+    print("\n--- the door acts on release, inside the gesture ---")
+    hold = run_hold(node)
+    check(hold["firedFromTimer"] is None,
+          "the hold timer arms the button and does NOT act on its own")
+    check("elease" in hold["armedLabel"],
+          f"and says so -- the button reads {hold['armedLabel']!r}")
+    check(hold["firedFromRelease"] == "pointerup",
+          "the unlock runs inside the pointerup handler, where Face ID is allowed")
+    check(hold["shortPressRan"] == 0, "a press released too early opens nothing")
+    check(hold["smearRan"] == 0, "a press dragged across the button opens nothing")
 
     print("\n--- the error carries the code, not just prose ---")
     got = run(node, {"status": 503, "body": PANEL_503})

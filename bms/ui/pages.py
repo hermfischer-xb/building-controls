@@ -87,9 +87,9 @@ def _access_card(doors: list[dict], lighting: list[dict]) -> str:
         )
         sections.append(
             f'<div><h2 style="margin-top:0">Open a door</h2><div class="tap">{buttons}</div>'
-            '<p class="sub"><strong>Hold</strong> to open — a tap will not, so a '
-            'phone in a pocket cannot. Unlocks for a few seconds, then locks '
-            'itself.</p></div>'
+            '<p class="sub"><strong>Hold, then let go</strong> — a tap will not '
+            'open anything, so a phone in a pocket cannot. Unlocks for a few '
+            'seconds, then locks itself.</p></div>'
         )
     if lighting:
         buttons = "".join(
