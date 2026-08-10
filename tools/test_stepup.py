@@ -28,6 +28,7 @@ is missing, like tools/test_pages.py.
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import shutil
 import subprocess
@@ -35,7 +36,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, "/Users/Shared/building-controls")
+# Relative to this file, like every other tool here. An absolute path works
+# on the machine it was written on and nowhere else -- including CI, the
+# other developer machine, and any checkout not at that exact location.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from bms.passkey_js import PASSKEY_JS  # noqa: E402
 from bms.ui.layout import JS  # noqa: E402
 
@@ -84,16 +88,24 @@ global.fetch = async (path, opts) => {
   throw new Error('unexpected fetch: ' + path);
 };
 
-global.navigator = {credentials: {get: async () => {
-  credentialsGet++;
-  return {
-    id: 'CCCC', type: 'public-key', rawId: new Uint8Array([1, 2, 3]),
-    response: {
-      clientDataJSON: new Uint8Array([1]), authenticatorData: new Uint8Array([2]),
-      signature: new Uint8Array([3]), userHandle: null
-    }
-  };
-}}};
+// defineProperty, not assignment. Node 21 and later ship a real `navigator`
+// global defined as a getter with no setter, so `global.navigator = {...}`
+// silently does nothing there -- the stub never takes, credentials is undefined,
+// and the step-up appears broken on a newer Node while passing on an older one.
+// A test whose verdict depends on the runtime's version is worse than no test.
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: {credentials: {get: async () => {
+    credentialsGet++;
+    return {
+      id: 'CCCC', type: 'public-key', rawId: new Uint8Array([1, 2, 3]),
+      response: {
+        clientDataJSON: new Uint8Array([1]), authenticatorData: new Uint8Array([2]),
+        signature: new Uint8Array([3]), userHandle: null
+      }
+    };
+  }}}
+});
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 

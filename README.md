@@ -546,11 +546,24 @@ walking to the entrance does not ask twice. Those 90 seconds are also the only
 interval in which a phone in a pocket could open something: outside the window a
 stray tap gets a 401 and raises a biometric prompt no pocket can pass.
 
-So the door buttons are **hold to open**, not tap. Roughly ¾ of a second, with a
-fill sweeping across the button, cancelled by release or by the contact moving
-more than a few pixels — fabric drags across a screen rather than resting still
-on one control. It costs the person at the door nothing: they were pressing the
-button anyway.
+So the door buttons are **hold to open**, not tap. Press for 700 ms without
+drifting — a fill sweeps across the button — and it *arms*; the door opens when
+you **let go**. Releasing early, or dragging off the button, opens nothing.
+
+The two-stage shape is not decoration. Firing from the hold's own timer looked
+right and did not work: WebKit raises the Face ID sheet only while the page holds
+user activation, and a timer callback does not, so the unlock failed with *"the
+document is not focused"*. Acting on `pointerup` keeps it inside the gesture. The
+safety property is unchanged and slightly stronger — the press must survive
+700 ms *and* be released deliberately.
+
+Several details here were only discoverable on a real phone. iOS begins its own
+press-and-hold gesture at around 500 ms and fires `pointercancel`, which killed
+every hold before it finished, until `-webkit-touch-callout:none`. `position:
+relative` is not a stacking context, so the progress fill painted *behind* the
+button until `isolation:isolate`. And 12 px of drift tolerance rejected honest
+presses, because a thumb wanders further than that in 700 ms — it is 24 px now,
+ignoring the first 120 ms while the press lands.
 
 Lighting splits by cost. A ten-minute corridor trigger stays a plain tap, because
 firing one by accident is free and it switches itself off. Anything from thirty
@@ -782,7 +795,7 @@ tools/
   test_proxy.py   login throttle keys on the real client, not the proxy
   test_passkeys.py  passkey security properties, against a software authenticator
   test_passwords.py one-time passwords: generated, forced change, single use
-  test_pages.py     renders every page and parses its JavaScript with node
+  test_pages.py     renders every page and RUNS its JavaScript in node's vm
   test_stepup.py    the Face ID step-up runs when the server asks; runs the
                     real browser JS in node against the real 401
   test_concurrency.py  models the poll cycle against poll_concurrency
