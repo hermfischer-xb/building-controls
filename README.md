@@ -165,12 +165,27 @@ of one percent.
 So if neighbouring devices are struggling, look at the radio side first:
 
 - **How many SSIDs are broadcast on 2.4 GHz, on how many APs.** Every one costs
-  beacon airtime on every radio, permanently. Disabling 2.4 GHz on SSIDs that do
-  not need it is worth more than anything in this file.
-- **The minimum basic rate.** Raising it from 1 Mb/s to 12 Mb/s cuts beacon
-  airtime by an order of magnitude and stops distant clients holding the medium
-  for milliseconds at a time. It will also disconnect anything too far away to
-  reach that rate, which may include thermostats, so change it knowing that.
+  beacon airtime on every radio, permanently, and 2.4 GHz has only three
+  non-overlapping channels — so with four or more APs, at least two are sharing
+  one and their beacons add up on it:
+
+  | SSIDs on the channel | 2 APs sharing it, @1 Mb/s | @12 Mb/s | @24 Mb/s |
+  |---|---|---|---|
+  | 5 | **20 %** | 1.7 % | 0.8 % |
+  | 4 | 16 % | 1.3 % | 0.7 % |
+  | 2 | 8 % | 0.7 % | 0.3 % |
+
+  Read the first column before adding an SSID. At this building, adding one for
+  the BACnet network took a channel from 16 % to 20 % consumed before any device
+  sent a byte — and that is the row to compare against this application's 0.2 %.
+- **The rate management frames go out at.** This is the bigger lever of the two:
+  the table above drops from 20 % to 1.7 % between its first and second columns.
+  On Ruckus Unleashed these are *Mgmt Tx Rate* and *BSS Min Rate* per WLAN, and
+  they are not equally safe. Raising **Mgmt Tx Rate** changes how beacons are
+  sent and shrinks the range they carry; raising **BSS Min Rate** sets a floor
+  for data and will *disconnect* clients that cannot sustain it. On a fleet with
+  known-marginal units, raise the first, measure `avg_poll_ms` for a day, and
+  only then consider the second.
 - **Channel plan and transmit power.** Only three non-overlapping channels exist
   at 2.4 GHz. More APs on overlapping channels, or every AP at full power, makes
   congestion worse rather than better.
