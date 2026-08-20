@@ -145,6 +145,42 @@ overlaps a poll read of the same thermostat.
 `tools/test_concurrency.py` models the cycle against the setting without needing
 hardware.
 
+### Polling is not what is congesting your 2.4 GHz band
+
+Worth writing down, because it is the intuitive first suspect and the arithmetic
+says otherwise. Sixteen devices, 35 points each, one request and one response per
+device per interval:
+
+| PHY rate the client negotiates | airtime per 30 s cycle | share of the band |
+|---|---|---|
+| 1 Mb/s (worst case, a weak distant client) | 284 ms | **0.95 %** |
+| 6 Mb/s | 61 ms | 0.20 % |
+| 24 Mb/s | 27 ms | 0.09 % |
+
+Against that, **one SSID's beacons on one radio cost about 2 % continuously** at a
+1 Mb/s minimum basic rate — ten times this application's entire polling load,
+whether or not anything is connected. Halving the poll interval buys back a tenth
+of one percent.
+
+So if neighbouring devices are struggling, look at the radio side first:
+
+- **How many SSIDs are broadcast on 2.4 GHz, on how many APs.** Every one costs
+  beacon airtime on every radio, permanently. Disabling 2.4 GHz on SSIDs that do
+  not need it is worth more than anything in this file.
+- **The minimum basic rate.** Raising it from 1 Mb/s to 12 Mb/s cuts beacon
+  airtime by an order of magnitude and stops distant clients holding the medium
+  for milliseconds at a time. It will also disconnect anything too far away to
+  reach that rate, which may include thermostats, so change it knowing that.
+- **Channel plan and transmit power.** Only three non-overlapping channels exist
+  at 2.4 GHz. More APs on overlapping channels, or every AP at full power, makes
+  congestion worse rather than better.
+
+This application is already well behaved in the way that matters most: every
+request is **unicast** to a configured address. Broadcast and multicast are sent
+at the lowest basic rate to every client on the cell, and are what usually ruins
+a shared 2.4 GHz band — `Who-Is` discovery lives in `tools/discover.py` and is a
+commissioning aid, never part of the running system.
+
 ## Vendor documentation
 
 Honeywell publishes both manuals. They are proprietary and not redistributed
