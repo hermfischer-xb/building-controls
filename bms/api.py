@@ -16,6 +16,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -1074,37 +1075,98 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
             })
         return {"actions": out}
 
-    async def _already_lit(trigger_id: int) -> bool | None:
-        """Are the relays this action drives already energised?
-
-        This decides whether firing the action would help or actively hurt.
+    async def _lighting_plan(trigger_id: int) -> tuple[str, int | None, tuple[int, ...]]:
+        """Decide what firing this lighting action should actually do.
 
         `ExecuteSystemActionMap` **bypasses the action map's own conditions** --
-        established by testing, twice. On the panel, the condition "only when the
-        lighting schedule is not in effect" is evaluated when the physical input
-        fires the trigger, and skipped entirely when we invoke it over SOAP. So
-        the guard that protects the trigger from firing during the working day
-        does not protect it from us.
+        established by testing, twice. On the panel, trigger 7 carries
+        `QryScheduleInWindow / QryIsNot / EntityID 2`: fire only while the "Lights
+        3rd Floor" schedule is *not* in effect. That condition is evaluated when
+        the physical input fires the trigger and skipped entirely when we invoke
+        it over SOAP, so the guard protecting the wall button does not protect us.
 
-        That matters because the action is a *pulse*: it drives the relay on for
-        its duration and then drives it **off**. Fired while the schedule already
-        has the floor lit, the harm is not the pulse, it is the trailing edge --
-        ten minutes later the lights go out in the middle of the afternoon, and
-        pressing the button again just restarts the same countdown.
+        We apply the same condition here, read from the panel's own configuration
+        rather than assumed: which schedule guards the action comes from the map,
+        and the schedule's days and hours come from `GetSchedules`. Relay state is
+        deliberately *not* the evidence -- an energised relay looks identical
+        whether the schedule or our own pulse put it there, and treating the two
+        alike means a second press cannot extend a pulse after hours.
 
-        So the condition the panel would have applied is applied here instead,
-        from the one piece of evidence available over the API: the outputs the
-        action drives are already on. None if the panel could not be asked.
+        Returns one of:
+
+        ``("skip", None, ())``
+            The schedule has the floor lit. Firing the pulse would drive the relay
+            on and, at the end of its duration, **off** -- against a schedule that
+            wanted it on for hours yet. The harm is the trailing edge.
+
+        ``("hold", map_id, outputs)``
+            The pulse would still be running when the schedule takes over. The
+            schedule's own map drives the relay on with a one-shot `CmdOutputOn`
+            at 07:30 and does not re-assert it, so our trailing edge minutes later
+            would darken the corridor for the rest of the working day. Executing
+            that same map instead gives a steady on with no trailing edge, and the
+            schedule's falling edge still switches it off at the end of the day.
+
+        ``("pulse", None, ())``
+            Ordinary case, and the fallback whenever the panel cannot be asked or
+            the reasoning does not apply: someone in an unlit stairwell is worse
+            than lights that switch off later.
         """
         try:
             inventory = await asyncio.wait_for(truportal.inventory(), ACCESS_UI_BUDGET)
+        except (TruPortalError, asyncio.TimeoutError) as err:
+            log.warning("could not read the panel before firing %s: %s", trigger_id, err)
+            return ("pulse", None, ())
+
+        triggers = inventory["triggers"]
+        action = next((t for t in triggers if t.id == trigger_id), None)
+        if action is None or action.guarded_by_schedule is None:
+            return ("pulse", None, ())
+
+        schedule = inventory.get("schedules", {}).get(action.guarded_by_schedule)
+        if schedule is None:
+            log.warning("action %s is guarded by schedule %s, which the panel did not "
+                        "return", trigger_id, action.guarded_by_schedule)
+            return ("pulse", None, ())
+        if schedule.uses_holidays:
+            # Evaluating a holiday group is not implemented, and guessing would be
+            # wrong on exactly the days someone is most likely to be here alone.
+            log.warning("schedule %s (%s) defers to a holiday group, which is not "
+                        "evaluated here -- firing without the guard",
+                        schedule.id, schedule.name)
+            return ("pulse", None, ())
+
+        # The panel keeps its own clock; this compares against the gateway's. Both
+        # sit in the building on the same wall time, and an error would have to
+        # exceed the pulse duration to change any decision below.
+        now = datetime.now()
+        if schedule.in_window(now):
+            return ("skip", None, ())
+
+        if action.duration_seconds:
+            opens = schedule.next_start_after(now)
+            if opens is not None and opens <= now + timedelta(seconds=action.duration_seconds):
+                drive = next(
+                    (t for t in triggers
+                     if t.driven_by_schedule == schedule.id
+                     and set(t.turns_on) & set(action.outputs)),
+                    None,
+                )
+                if drive is not None:
+                    return ("hold", drive.id, drive.turns_on)
+                log.warning("%s would still be pulsing when schedule %s opens, and no "
+                            "map drives its outputs on -- pulsing anyway",
+                            action.name, schedule.name)
+        return ("pulse", None, ())
+
+    async def _outputs_are_on(outputs: tuple[int, ...]) -> bool | None:
+        """Whether every one of these relays reads on. None if unreachable."""
+        if not outputs:
+            return None
+        try:
             live = await asyncio.wait_for(truportal.status(), ACCESS_UI_BUDGET)
         except (TruPortalError, asyncio.TimeoutError) as err:
-            log.warning("could not read output state before firing %s: %s", trigger_id, err)
-            return None
-
-        outputs = next((t.outputs for t in inventory["triggers"] if t.id == trigger_id), ())
-        if not outputs:
+            log.warning("could not read output state: %s", err)
             return None
         return all(bool(live.outputs.get(o)) for o in outputs)
 
@@ -1115,23 +1177,44 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         if trigger is None:
             raise HTTPException(404, f"no lighting action {trigger_id}")
 
-        if await _already_lit(trigger_id):
+        plan, drive_id, held_outputs = await _lighting_plan(trigger_id)
+
+        if plan == "skip":
             # Deliberately a success, not an error: the lights are on, which is
             # what the person wanted. Firing would have turned them off later.
             store.log(user.username, "lighting.skipped", trigger.zone,
-                      {"trigger_id": trigger_id, "reason": "already on"})
+                      {"trigger_id": trigger_id, "reason": "schedule in effect"})
             return {"triggered": None, "already_on": True,
                     "detail": "The lights are already on, so nothing was changed."}
 
         try:
-            await truportal.execute_trigger(trigger_id)
+            await truportal.execute_trigger(drive_id if plan == "hold" else trigger_id)
         except TruPortalError as err:
             raise HTTPException(503, str(err)) from err
+
+        if plan == "hold":
+            # Executing a map over SOAP is only known to run its rising-edge
+            # commands; these maps also carry a falling-edge CmdOutputOff. If that
+            # assumption is ever wrong the relay will read off here, and the
+            # person still needs light -- so fall back to the ordinary pulse.
+            lit = await _outputs_are_on(held_outputs)
+            if lit is False:
+                log.warning("holding %s via map %s left its outputs off; falling back "
+                            "to the pulse", trigger.zone, drive_id)
+                try:
+                    await truportal.execute_trigger(trigger_id)
+                except TruPortalError as err:
+                    raise HTTPException(503, str(err)) from err
+                plan = "pulse"
+
         # Zone as the target, id in the detail, matching door.unlock. A log line
         # reading "lighting.on 7" makes a reader go and find the config to learn
         # what lit up.
-        store.log(user.username, "lighting.on", trigger.zone, {"trigger_id": trigger_id})
-        return {"triggered": trigger_id, "already_on": False}
+        store.log(user.username, "lighting.on", trigger.zone,
+                  {"trigger_id": trigger_id,
+                   **({"held_via_map": drive_id, "reason": "schedule about to open"}
+                      if plan == "hold" else {})})
+        return {"triggered": trigger_id, "already_on": False, "held": plan == "hold"}
 
     @app.get("/access/status")
     async def access_status(user: User = Depends(require("manager"))) -> dict[str, Any]:

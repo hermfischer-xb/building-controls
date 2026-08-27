@@ -221,19 +221,50 @@ and its *trailing edge* is not — ten minutes later the corridor goes dark in t
 middle of the working day, and pressing the button again just restarts the same
 countdown.
 
-So the condition the panel would have applied is applied here instead, from the
-only evidence the API offers: `POST /lighting/{id}` reads the outputs that action
-drives and does nothing if they are already on, reporting `already_on` so the
-page can say so rather than claiming to have lit something.
+So the condition the panel would have applied is applied here instead, read from
+the panel's own configuration rather than assumed. The action map states which
+schedule guards it — trigger 7 carries `QryScheduleInWindow / QryIsNot /
+EntityID 2` — and `GetSchedules` gives that schedule's days and hours. There is
+no "in effect right now" operation, but the definition compared against the clock
+computes the same answer.
 
-Three details that are decisions rather than mechanics:
+**Relay state is deliberately not the evidence.** `outputStatus` is a strict
+binary, so a relay held on by the schedule looks identical to one held on by our
+own pulse. Treating the two alike means a second press after hours is swallowed
+as "already on" while the first pulse quietly runs out — the corridor goes dark
+on someone who is standing in it, which is worse than the bug being fixed.
+
+`POST /lighting/{id}` therefore resolves to one of three outcomes:
+
+| when | what happens | reported |
+| --- | --- | --- |
+| schedule in effect | nothing | `already_on` |
+| pulse would outlive the schedule's start | the schedule's own map is executed | `held` |
+| otherwise | the ordinary pulse | — |
+
+That middle row is a boundary the panel gets wrong for its own wall button too. A
+schedule drives its relay with a **one-shot** `CmdOutputOn` on the rising edge and
+never re-asserts it. A pulse started at 07:25 therefore ends at 07:35, five
+minutes after the 07:30 schedule took over, and its trailing edge darkens the
+corridor until the next morning. Executing the schedule's own map instead gives a
+steady on with no trailing edge, and the schedule's falling edge still switches it
+off at the end of the day — so even a wrong guess is bounded by one day rather
+than latching a relay on indefinitely.
+
+Details that are decisions rather than mechanics:
 
 - Being already on is a **success**, not an error. The lights are on, which is
   what the person wanted.
-- An action driving several relays only counts as lit when **all** of them are,
-  so a half-lit floor still fires rather than leaving one half dark.
 - If the panel cannot be asked, it **fires anyway**. Someone standing in an unlit
-  stairwell is a worse outcome than lights that switch themselves off later.
+  stairwell is a worse outcome than lights that switch themselves off later. The
+  same reasoning covers every case the guard cannot evaluate: an unknown schedule,
+  a missing drive map, or a schedule deferring to a **holiday group**, which is
+  not evaluated here and would be wrong on exactly the days someone is most
+  likely to be in the building alone. No schedule on this panel uses one; the
+  code detects it rather than silently assuming otherwise.
+- Executing a map over SOAP is only *known* to run its rising-edge commands, and
+  these maps also carry a falling-edge `CmdOutputOff`. So a hold reads the relay
+  back afterwards and falls through to the ordinary pulse if it is still off.
 
 ## Corrections to the vendor documentation
 
@@ -880,7 +911,7 @@ tools/
                     real browser JS in node against the real 401
   test_concurrency.py  models the poll cycle against poll_concurrency
   test_schedules.py an empty day means Schedule_Default, not "closed"
-  test_lighting_guard.py  a pulse is not fired at lights that are already on
+  test_lighting_guard.py  what a lighting button does at every hour of the day
   test_faults.py    bacpypes3 faults derive from BaseException, not Exception
   test_history.py   sampling rate, NULL vs 0.0, a dark device is absent
   test_setpoint_log.py  a dropped point must not forge an occupant adjustment

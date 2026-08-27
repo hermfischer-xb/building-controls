@@ -40,7 +40,9 @@ import json
 import logging
 import re
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from datetime import datetime, time as clock, timedelta
 from typing import Any
 from xml.sax.saxutils import escape
 
@@ -103,6 +105,65 @@ class Output:
     enabled: bool
 
 
+# appliesSunday..appliesSaturday in the panel's order, mapped to Python weekday
+# numbers so the comparison against datetime.weekday() needs no arithmetic.
+_WEEKDAYS = (("Sunday", 6), ("Monday", 0), ("Tuesday", 1), ("Wednesday", 2),
+             ("Thursday", 3), ("Friday", 4), ("Saturday", 5))
+
+
+@dataclass(frozen=True)
+class ScheduleGroup:
+    """One block of a schedule: which days it covers, and when on those days."""
+
+    days: tuple[int, ...]
+    # (start, end) as minutes past midnight. The panel's end is inclusive -- a
+    # window shown as 07:30-19:29 is lit through 19:29:59 and dark at 19:30.
+    slots: tuple[tuple[int, int], ...]
+    holiday_group_ids: tuple[int, ...]
+
+    def covers(self, weekday: int, minute: int) -> bool:
+        return weekday in self.days and any(a <= minute <= b for a, b in self.slots)
+
+
+@dataclass(frozen=True)
+class Schedule:
+    id: int
+    name: str
+    groups: tuple[ScheduleGroup, ...]
+
+    @property
+    def uses_holidays(self) -> bool:
+        """Whether any group defers to a holiday group.
+
+        No schedule on this panel does, so holidays are not evaluated here. This
+        exists so that a schedule which later gains one is *detected* rather than
+        silently evaluated as though the holiday did not exist -- the answer
+        would be wrong on exactly the days a person is most likely to be alone in
+        the building.
+        """
+        return any(g.holiday_group_ids for g in self.groups)
+
+    def in_window(self, when: datetime) -> bool:
+        minute = when.hour * 60 + when.minute
+        return any(g.covers(when.weekday(), minute) for g in self.groups)
+
+    def next_start_after(self, when: datetime) -> datetime | None:
+        """When this schedule next opens, looking up to a week ahead.
+
+        Used to see whether a pulse would still be running when the schedule
+        takes over, which is the case that darkens a corridor for a whole day.
+        """
+        for offset in range(8):
+            day = (when + timedelta(days=offset)).date()
+            starts = sorted({a for g in self.groups if day.weekday() in g.days
+                             for a, _ in g.slots})
+            for start in starts:
+                moment = datetime.combine(day, clock(start // 60, start % 60))
+                if moment > when:
+                    return moment
+        return None
+
+
 @dataclass(frozen=True)
 class Trigger:
     id: int
@@ -114,6 +175,18 @@ class Trigger:
     # anything the application invokes. Surfaced so the UI can warn if someone
     # later adds a condition that would make it run on its own.
     self_firing: bool
+    # The map's own `QryScheduleInWindow / QryIsNot` condition: the schedule that
+    # must NOT be in effect for this action to fire. The panel applies it to the
+    # physical input and skips it for us, so we apply it ourselves rather than
+    # guessing from relay state -- an energised relay looks identical whether the
+    # schedule or our own pulse put it there.
+    guarded_by_schedule: int | None = None
+    # The mirror image: `QryScheduleInWindow / QryIs`, the schedule that drives
+    # this map. Identifies the map that lights the corridor on a normal day.
+    driven_by_schedule: int | None = None
+    # Outputs this map drives with a plain CmdOutputOn -- a steady on with no
+    # trailing edge, unlike CmdOutputPulseOn.
+    turns_on: tuple[int, ...] = ()
 
     @property
     def duration_text(self) -> str:
@@ -225,7 +298,9 @@ class TruPortal:
         doors = await self._read_doors()
         outputs = await self._read_outputs()
         triggers = await self._read_triggers()
-        self._inventory = {"doors": doors, "outputs": outputs, "triggers": triggers}
+        schedules = await self._read_schedules()
+        self._inventory = {"doors": doors, "outputs": outputs, "triggers": triggers,
+                           "schedules": {s.id: s for s in schedules}}
         self._inventory_at = time.time()
         return self._inventory
 
@@ -291,6 +366,23 @@ class TruPortal:
             # Longest span wins: a map may mix a 1-second command with the real
             # pulse, and the pulse is the duration a person cares about.
             duration = max((s for s in spans if s), default=None)
+            guarded = driven = None
+            for q in re.findall(r"<SystemActionQuery>(.*?)</SystemActionQuery>", blk, re.S):
+                if "<QueryType>QryScheduleInWindow</QueryType>" not in q:
+                    continue
+                ent = re.search(r"<EntityID>(\d+)</EntityID>", q)
+                if not ent:
+                    continue
+                if "<QueryMatch>QryIsNot</QueryMatch>" in q:
+                    guarded = int(ent.group(1))
+                elif "<QueryMatch>QryIs</QueryMatch>" in q:
+                    driven = int(ent.group(1))
+            turns_on = tuple(
+                int(m.group(1))
+                for m in re.finditer(
+                    r"<CommandType>CmdOutputOn</CommandType>\s*<EntityID>(\d+)</EntityID>", blk
+                )
+            )
             triggers.append(
                 Trigger(
                     id=int(tid.group(1)),
@@ -299,9 +391,71 @@ class TruPortal:
                     duration_seconds=duration,
                     outputs=tuple(pulses),
                     self_firing=bool(re.search(r"<QueryType>\w+</QueryType>", blk)),
+                    guarded_by_schedule=guarded,
+                    driven_by_schedule=driven,
+                    turns_on=turns_on,
                 )
             )
         return triggers
+
+    async def _read_schedules(self) -> list[Schedule]:
+        """The panel's schedules, as definitions rather than live state.
+
+        There is no "is this schedule in effect right now" operation -- only the
+        definition, which is enough: days, time slots and holiday groups compared
+        against the clock give the same answer the panel computes for itself.
+
+        Parsed with ElementTree rather than the regexes used elsewhere in this
+        module because the shape is genuinely nested and `<item>` is reused at
+        three levels (schedule, group, time slot). A non-greedy regex stops at
+        the first nested `</item>` and silently returns a schedule whose days and
+        hours belong to different groups.
+        """
+        payload = (
+            self._flat_credentials()
+            + "<count>200</count><offset>0</offset><revision>0</revision>"
+        )
+        text = await self._call("GetSchedules", payload)
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError as err:
+            raise TruPortalError(f"could not parse schedules: {err}") from err
+
+        out = []
+        # A schedule is the only item carrying both an id and a groups element.
+        for node in root.iter("item"):
+            ident, groups = node.find("id"), node.find("groups")
+            if ident is None or groups is None or not (ident.text or "").strip():
+                continue
+            name = node.find("name")
+            blocks = []
+            for group in groups.findall("item"):
+                days = tuple(
+                    num for tag, num in _WEEKDAYS
+                    if (group.findtext(f"applies{tag}") or "0").strip() == "1"
+                )
+                slots = []
+                for slot in (group.find("timeslots") or ()):
+                    start, end = slot.find("start"), slot.find("end")
+                    if start is None or end is None:
+                        continue
+                    slots.append((
+                        int(start.findtext("hour") or 0) * 60 + int(start.findtext("minute") or 0),
+                        int(end.findtext("hour") or 0) * 60 + int(end.findtext("minute") or 0),
+                    ))
+                holidays = tuple(
+                    int((h.text or "0").strip())
+                    for h in (group.find("holidayGroupIDs") or ())
+                    if (h.text or "").strip().isdigit()
+                )
+                if days and slots:
+                    blocks.append(ScheduleGroup(days, tuple(slots), holidays))
+            out.append(Schedule(
+                id=int(ident.text.strip()),
+                name=html.unescape((name.text or "").strip() if name is not None else ""),
+                groups=tuple(blocks),
+            ))
+        return out
 
     # --- live status ------------------------------------------------------------
 
