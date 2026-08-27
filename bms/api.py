@@ -1074,12 +1074,55 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
             })
         return {"actions": out}
 
+    async def _already_lit(trigger_id: int) -> bool | None:
+        """Are the relays this action drives already energised?
+
+        This decides whether firing the action would help or actively hurt.
+
+        `ExecuteSystemActionMap` **bypasses the action map's own conditions** --
+        established by testing, twice. On the panel, the condition "only when the
+        lighting schedule is not in effect" is evaluated when the physical input
+        fires the trigger, and skipped entirely when we invoke it over SOAP. So
+        the guard that protects the trigger from firing during the working day
+        does not protect it from us.
+
+        That matters because the action is a *pulse*: it drives the relay on for
+        its duration and then drives it **off**. Fired while the schedule already
+        has the floor lit, the harm is not the pulse, it is the trailing edge --
+        ten minutes later the lights go out in the middle of the afternoon, and
+        pressing the button again just restarts the same countdown.
+
+        So the condition the panel would have applied is applied here instead,
+        from the one piece of evidence available over the API: the outputs the
+        action drives are already on. None if the panel could not be asked.
+        """
+        try:
+            inventory = await asyncio.wait_for(truportal.inventory(), ACCESS_UI_BUDGET)
+            live = await asyncio.wait_for(truportal.status(), ACCESS_UI_BUDGET)
+        except (TruPortalError, asyncio.TimeoutError) as err:
+            log.warning("could not read output state before firing %s: %s", trigger_id, err)
+            return None
+
+        outputs = next((t.outputs for t in inventory["triggers"] if t.id == trigger_id), ())
+        if not outputs:
+            return None
+        return all(bool(live.outputs.get(o)) for o in outputs)
+
     @app.post("/lighting/{trigger_id}")
     async def fire_lighting(trigger_id: int, user: User = Depends(current_user)) -> dict[str, Any]:
         _require_truportal()
         trigger = next((t for t in _visible_triggers(user) if t.id == trigger_id), None)
         if trigger is None:
             raise HTTPException(404, f"no lighting action {trigger_id}")
+
+        if await _already_lit(trigger_id):
+            # Deliberately a success, not an error: the lights are on, which is
+            # what the person wanted. Firing would have turned them off later.
+            store.log(user.username, "lighting.skipped", trigger.zone,
+                      {"trigger_id": trigger_id, "reason": "already on"})
+            return {"triggered": None, "already_on": True,
+                    "detail": "The lights are already on, so nothing was changed."}
+
         try:
             await truportal.execute_trigger(trigger_id)
         except TruPortalError as err:
@@ -1088,7 +1131,7 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         # reading "lighting.on 7" makes a reader go and find the config to learn
         # what lit up.
         store.log(user.username, "lighting.on", trigger.zone, {"trigger_id": trigger_id})
-        return {"triggered": trigger_id}
+        return {"triggered": trigger_id, "already_on": False}
 
     @app.get("/access/status")
     async def access_status(user: User = Depends(require("manager"))) -> dict[str, Any]:

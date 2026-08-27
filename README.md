@@ -206,6 +206,35 @@ here, so these link to Honeywell's own copies:
 
 Read the next section before trusting either of them on schedules and holidays.
 
+## The access panel does not apply its own conditions to us
+
+`ExecuteSystemActionMap` **bypasses the action map's trigger conditions** —
+established by testing against the panel, twice. A condition such as *"only when
+the lighting schedule is not in effect"* is evaluated when the physical input
+fires the trigger, and skipped entirely when the SOAP call invokes it. A map with
+no trigger group at all still executes on demand.
+
+That is convenient until it is not, because these actions are **pulses**: the
+relay is driven on for a duration and then driven **off**. Fired at eleven in the
+morning while the schedule already has a floor lit, the pulse itself is harmless
+and its *trailing edge* is not — ten minutes later the corridor goes dark in the
+middle of the working day, and pressing the button again just restarts the same
+countdown.
+
+So the condition the panel would have applied is applied here instead, from the
+only evidence the API offers: `POST /lighting/{id}` reads the outputs that action
+drives and does nothing if they are already on, reporting `already_on` so the
+page can say so rather than claiming to have lit something.
+
+Three details that are decisions rather than mechanics:
+
+- Being already on is a **success**, not an error. The lights are on, which is
+  what the person wanted.
+- An action driving several relays only counts as lit when **all** of them are,
+  so a half-lit floor still fires rather than leaving one half dark.
+- If the panel cannot be asked, it **fires anyway**. Someone standing in an unlit
+  stairwell is a worse outcome than lights that switch themselves off later.
+
 ## Corrections to the vendor documentation
 
 **The BACnet Integration Guide is wrong about calendars and holidays**, and still
@@ -851,6 +880,7 @@ tools/
                     real browser JS in node against the real 401
   test_concurrency.py  models the poll cycle against poll_concurrency
   test_schedules.py an empty day means Schedule_Default, not "closed"
+  test_lighting_guard.py  a pulse is not fired at lights that are already on
   test_faults.py    bacpypes3 faults derive from BaseException, not Exception
   test_history.py   sampling rate, NULL vs 0.0, a dark device is absent
   test_setpoint_log.py  a dropped point must not forge an occupant adjustment

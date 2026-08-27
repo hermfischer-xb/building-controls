@@ -137,8 +137,11 @@ document.querySelectorAll('.door').forEach(b => holdToAct(b, guard(b, async () =
 // ten minutes of light costs nothing and switches itself off.
 document.querySelectorAll('.light').forEach(b => {{
   const run = guard(b, async () => {{
-    await api('POST', '/lighting/' + b.dataset.light);
-    toast('Lights on', true);
+    const out = await api('POST', '/lighting/' + b.dataset.light);
+    // Skipped is a success, not a failure: the lights are on, which is what was
+    // wanted. Saying "Lights on" would be a lie about what just happened, and
+    // saying nothing would look like a dead button.
+    toast(out && out.already_on ? 'Already on — left alone' : 'Lights on', true);
   }});
   if (b.classList.contains('hold')) holdToAct(b, run);
   else b.addEventListener('click', run);

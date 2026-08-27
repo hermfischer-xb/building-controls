@@ -363,8 +363,13 @@ document.querySelectorAll('.light').forEach(b => {{
     busy(true);
     msg.className = ''; msg.textContent = '';
     try {{
-      await post('/lighting/' + b.dataset.light);
-      msg.className = 'ok'; msg.textContent = 'Lights on.';
+      const out = await post('/lighting/' + b.dataset.light);
+      msg.className = 'ok';
+      // Already on is the good outcome, not a refusal -- firing the pulse would
+      // have switched them off ten minutes later.
+      msg.textContent = out && out.already_on
+        ? 'Already on — nothing changed.'
+        : 'Lights on.';
     }} catch (err) {{
       msg.className = 'err'; msg.textContent = 'Could not turn the lights on.';
     }}
