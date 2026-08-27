@@ -85,12 +85,12 @@ class Panel:
     """Stand-in for the real driver. `outputs` is what the relays read now."""
 
     def __init__(self, outputs=None, *, fail_inventory=False, schedule=SCHEDULE,
-                 with_drive_map=True, hold_does_nothing=False):
+                 with_drive_map=True, steady_does_nothing=False):
         self.outputs = dict(outputs or {})
         self.fail_inventory = fail_inventory
         self.schedule = schedule
         self.with_drive_map = with_drive_map
-        self.hold_does_nothing = hold_does_nothing
+        self.steady_does_nothing = steady_does_nothing
         self.fired: list[int] = []
 
     async def start(self): pass
@@ -110,7 +110,7 @@ class Panel:
 
     async def execute_trigger(self, tid):
         self.fired.append(tid)
-        if tid == 3 and not self.hold_does_nothing:
+        if tid == 3 and not self.steady_does_nothing:
             self.outputs[42] = 1
 
 
@@ -181,7 +181,7 @@ async def main() -> int:
     panel = Panel({42: 0})
     status, body = await fire(panel, "07:25")
     check(panel.fired == [3], "the schedule's own map is executed, not the pulse")
-    check(body.get("held") is True, "and it reports holding")
+    check(body.get("steady") is True, "and it reports a steady on")
     check(panel.outputs[42] == 1, "the relay is on, with no trailing edge to come")
 
     print("\n=== 06:00, far enough out that the pulse ends before 07:30 ===")
@@ -195,11 +195,11 @@ async def main() -> int:
     check(panel.fired == [7], "it pulses anyway rather than leaving the corridor dark")
 
     print("\n=== 07:25, but executing the map left the relay off ===")
-    panel = Panel({42: 0}, hold_does_nothing=True)
+    panel = Panel({42: 0}, steady_does_nothing=True)
     status, body = await fire(panel, "07:25")
     check(panel.fired == [3, 7],
           "it notices and falls back to the pulse, so the person still gets light")
-    check(body.get("held") is False, "and reports the pulse, not the hold")
+    check(body.get("steady") is False, "and reports the pulse, not the steady on")
 
     print("\n=== 11:00, but the schedule defers to a holiday group ===")
     panel = Panel({42: 1}, schedule=HOLIDAY_SCHEDULE)

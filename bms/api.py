@@ -57,6 +57,11 @@ ACCESS_UI_BUDGET = 3.0
 # nothing and switches itself off; the six-hour maintenance action lights the
 # whole building until the evening, which is real money and someone noticing.
 # Thirty minutes is the line between the two, with nothing configured near it.
+#
+# A press in the few minutes before a lighting schedule opens is answered with a
+# steady on rather than a pulse (see _lighting_plan), so it burns until that
+# evening instead of ten minutes. It stays cheap anyway: the schedule was about
+# to light the same relay, so the accident costs the minutes in between.
 LONG_LIGHTING_SECONDS = 30 * 60
 
 
@@ -1099,7 +1104,7 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
             on and, at the end of its duration, **off** -- against a schedule that
             wanted it on for hours yet. The harm is the trailing edge.
 
-        ``("hold", map_id, outputs)``
+        ``("steady", map_id, outputs)``
             The pulse would still be running when the schedule takes over. The
             schedule's own map drives the relay on with a one-shot `CmdOutputOn`
             at 07:30 and does not re-assert it, so our trailing edge minutes later
@@ -1153,7 +1158,7 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
                     None,
                 )
                 if drive is not None:
-                    return ("hold", drive.id, drive.turns_on)
+                    return ("steady", drive.id, drive.turns_on)
                 log.warning("%s would still be pulsing when schedule %s opens, and no "
                             "map drives its outputs on -- pulsing anyway",
                             action.name, schedule.name)
@@ -1177,7 +1182,7 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         if trigger is None:
             raise HTTPException(404, f"no lighting action {trigger_id}")
 
-        plan, drive_id, held_outputs = await _lighting_plan(trigger_id)
+        plan, drive_id, steady_outputs = await _lighting_plan(trigger_id)
 
         if plan == "skip":
             # Deliberately a success, not an error: the lights are on, which is
@@ -1188,19 +1193,19 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
                     "detail": "The lights are already on, so nothing was changed."}
 
         try:
-            await truportal.execute_trigger(drive_id if plan == "hold" else trigger_id)
+            await truportal.execute_trigger(drive_id if plan == "steady" else trigger_id)
         except TruPortalError as err:
             raise HTTPException(503, str(err)) from err
 
-        if plan == "hold":
+        if plan == "steady":
             # Executing a map over SOAP is only known to run its rising-edge
             # commands; these maps also carry a falling-edge CmdOutputOff. If that
             # assumption is ever wrong the relay will read off here, and the
             # person still needs light -- so fall back to the ordinary pulse.
-            lit = await _outputs_are_on(held_outputs)
+            lit = await _outputs_are_on(steady_outputs)
             if lit is False:
-                log.warning("holding %s via map %s left its outputs off; falling back "
-                            "to the pulse", trigger.zone, drive_id)
+                log.warning("driving %s steady via map %s left its outputs off; falling "
+                            "back to the pulse", trigger.zone, drive_id)
                 try:
                     await truportal.execute_trigger(trigger_id)
                 except TruPortalError as err:
@@ -1212,9 +1217,10 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         # what lit up.
         store.log(user.username, "lighting.on", trigger.zone,
                   {"trigger_id": trigger_id,
-                   **({"held_via_map": drive_id, "reason": "schedule about to open"}
-                      if plan == "hold" else {})})
-        return {"triggered": trigger_id, "already_on": False, "held": plan == "hold"}
+                   **({"steady_via_map": drive_id, "reason": "schedule about to open"}
+                      if plan == "steady" else {})})
+        # Not "hold": these buttons already use that word for hold-to-press.
+        return {"triggered": trigger_id, "already_on": False, "steady": plan == "steady"}
 
     @app.get("/access/status")
     async def access_status(user: User = Depends(require("manager"))) -> dict[str, Any]:

@@ -239,8 +239,11 @@ on someone who is standing in it, which is worse than the bug being fixed.
 | when | what happens | reported |
 | --- | --- | --- |
 | schedule in effect | nothing | `already_on` |
-| pulse would outlive the schedule's start | the schedule's own map is executed | `held` |
+| pulse would outlive the schedule's start | the schedule's own map is executed | `steady` |
 | otherwise | the ordinary pulse | — |
+
+`steady` rather than `hold`, because `hold` already means something else on these
+same buttons: a lighting action of thirty minutes or more is hold-to-press.
 
 That middle row is a boundary the panel gets wrong for its own wall button too. A
 schedule drives its relay with a **one-shot** `CmdOutputOn` on the rising edge and
@@ -677,7 +680,9 @@ presses, because a thumb wanders further than that in 700 ms — it is 24 px now
 ignoring the first 120 ms while the press lands.
 
 Lighting splits by cost. A ten-minute corridor trigger stays a plain tap, because
-firing one by accident is free and it switches itself off. Anything from thirty
+firing one by accident is free and it switches itself off — or, in the few
+minutes before its schedule opens, stays lit until that evening, which is barely
+more than the schedule was about to do anyway. Anything from thirty
 minutes upward — the six-hour maintenance action that lights the building until
 evening — holds like a door. That threshold is read from the panel's own
 configured duration rather than from the button's name, and an action whose

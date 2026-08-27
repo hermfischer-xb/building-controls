@@ -25,7 +25,18 @@ this module:
 * **Durations live on the device.** `CmdOutputPulseOn` carries a `TimeSpan`, and
   the panel holds the timer. Nothing here schedules an "off" command, so a
   gateway that dies mid-pulse cannot leave a building lit -- the same property
-  that makes the thermostat bypass safe to expose to tenants.
+  that makes the thermostat bypass safe to expose to tenants. Executing a map
+  whose command is a plain `CmdOutputOn` gives a steady on instead, and the
+  bound then comes from the panel's schedule rather than from a timer: its
+  falling edge switches the relay off that evening whatever put it on.
+
+* **Schedules are readable, but only as definitions.** `GetSchedules` returns
+  days, time slots and holiday groups; there is no "in effect right now"
+  operation. Compared against the clock that computes the same answer, which is
+  what lets an action map's own `QryScheduleInWindow` condition be applied on
+  this side -- necessary because `ExecuteSystemActionMap` will not apply it for
+  us. The map names the schedule it depends on, so the pairing is read from the
+  panel rather than configured here.
 
 Two request shapes exist and the difference is not decorative: most operations
 take flat `UserName`/`Password`, while the SystemActionMap family nests them in
@@ -171,9 +182,12 @@ class Trigger:
     enabled: bool
     duration_seconds: int | None
     outputs: tuple[int, ...]
-    # A map with no conditions cannot fire itself, which is what we want for
-    # anything the application invokes. Surfaced so the UI can warn if someone
-    # later adds a condition that would make it run on its own.
+    # Whether the map carries any trigger condition at all, and so can fire
+    # without us. Not a fault by itself: the corridor lighting actions are
+    # deliberately wired to a wall input and fire from it all day. It matters for
+    # a map the application means to own outright, where a condition added later
+    # would make it run on its own. Coarser than `guarded_by_schedule` and
+    # `driven_by_schedule` below, which name the specific conditions found.
     self_firing: bool
     # The map's own `QryScheduleInWindow / QryIsNot` condition: the schedule that
     # must NOT be in effect for this action to fire. The panel applies it to the
