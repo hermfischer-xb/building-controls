@@ -831,8 +831,19 @@ enabled** and no thermostat-to-thermostat access is required.
 outdoor_sensor_device_id: 301     # null until a sensor is fitted
 outdoor_weather:                  # fallback, and cover before one is installed
   enabled: true
-  zip_code: "91436"
+  zip_code: "90210"
 ```
+
+**Where the sensor goes matters more than which thermostat it lands on.** Site it
+on the north face, in shade, away from any surface that stores heat. Our first
+one went on the roof under a stairway awning: the awning kept direct sun off it,
+but the roof deck itself soaked up the day and the reading kept climbing into the
+late afternoon, peaking about 13F above the regional forecast. That number is not
+a display curiosity -- it is the air temperature every zone in the building makes
+its economizer decision from. The same sensor on the north wall now tracks the
+regional value within a degree. Compare against the forecast before you trust a
+new position; a sensor that reads consistently high is worse than no sensor,
+because the weather fallback would have been closer.
 
 Selecting BACnet/IP disables the thermostat's own internet path and an isolated
 VLAN removes it entirely, so the zip-code outdoor temperature it would otherwise
