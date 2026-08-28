@@ -228,24 +228,36 @@ EntityID 2` — and `GetSchedules` gives that schedule's days and hours. There i
 no "in effect right now" operation, but the definition compared against the clock
 computes the same answer.
 
-**Relay state is deliberately not the evidence.** `outputStatus` is a strict
-binary, so a relay held on by the schedule looks identical to one held on by our
-own pulse. Treating the two alike means a second press after hours is swallowed
-as "already on" while the first pulse quietly runs out — the corridor goes dark
-on someone who is standing in it, which is worse than the bug being fixed.
+**Relay state cannot say who lit a corridor.** `outputStatus` is a strict binary,
+so a relay held on by the schedule looks identical to one held on by our own
+pulse. Treating the two alike means a second press after hours is swallowed as
+"already on" while the first pulse quietly runs out — the corridor goes dark on
+someone who is standing in it, which is worse than the bug being fixed. So after
+hours the relay is never consulted.
 
-`POST /lighting/{id}` therefore resolves to one of three outcomes:
+**Inside the window, one reading does mean something.** A relay reading *off*
+while its schedule is in effect is a state nobody asked for, whatever produced
+it, and there the reading is acted on rather than assumed away. Skipping on the
+schedule alone assumes a lit relay it never checked — which on 2026-08-28 left a
+dark third floor answering the button with "already on" for a whole afternoon.
+
+`POST /lighting/{id}` therefore resolves to one of four outcomes:
 
 | when | what happens | reported |
 | --- | --- | --- |
-| schedule in effect | nothing | `already_on` |
+| schedule in effect, relay agrees | nothing | `already_on` |
+| schedule in effect, relay reads off | the schedule's own map is executed | `steady` |
 | pulse would outlive the schedule's start | the schedule's own map is executed | `steady` |
 | otherwise | the ordinary pulse | — |
 
 `steady` rather than `hold`, because `hold` already means something else on these
 same buttons: a lighting action of thirty minutes or more is hold-to-press.
 
-That middle row is a boundary the panel gets wrong for its own wall button too. A
+The two `steady` rows want the same remedy for opposite reasons — one is the
+schedule about to arrive, the other is the schedule already let down — and both
+are recorded with which it was, because "steady" alone would not say.
+
+The third row is a boundary the panel gets wrong for its own wall button too. A
 schedule drives its relay with a **one-shot** `CmdOutputOn` on the rising edge and
 never re-asserts it. A pulse started at 07:25 therefore ends at 07:35, five
 minutes after the 07:30 schedule took over, and its trailing edge darkens the
@@ -265,9 +277,19 @@ Details that are decisions rather than mechanics:
   not evaluated here and would be wrong on exactly the days someone is most
   likely to be in the building alone. No schedule on this panel uses one; the
   code detects it rather than silently assuming otherwise.
-- Executing a map over SOAP is only *known* to run its rising-edge commands, and
-  these maps also carry a falling-edge `CmdOutputOff`. So a hold reads the relay
-  back afterwards and falls through to the ordinary pulse if it is still off.
+- Executing a map over SOAP runs its rising-edge commands: confirmed against the
+  panel on 2026-08-28, when `ExecuteSystemActionMap(3)` took a corridor's relay
+  from 0 to 1 and held it there. These maps also carry a falling-edge
+  `CmdOutputOff`, so a steady drive still reads the relay back afterwards and
+  falls through to the ordinary pulse if it is somehow off — the assumption is
+  now evidence, but a corridor should not go dark if it ever stops being true.
+- **A door unlock lights a tenant's floor, and goes through the same guard.** It
+  did not at first, and that is how the bug outlived its own fix: on 2026-08-28
+  a tenant badged in at 13:46 onto a floor the schedule had lit at 07:30, the
+  pulse rode along unguarded, and its trailing edge at 13:56 darkened the
+  corridor until the next morning. An unlock is the one press nobody chooses to
+  make — it arrives with the door — so it is the last one that should be able to
+  do that.
 
 ## Corrections to the vendor documentation
 

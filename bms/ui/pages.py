@@ -135,8 +135,9 @@ document.querySelectorAll('.door').forEach(b => holdToAct(b, guard(b, async () =
 // A long action -- the six-hour maintenance one -- is as expensive to fire by
 // accident as a door, so it holds too. The short corridor triggers stay a tap:
 // ten minutes of light costs nothing and switches itself off -- or, pressed just
-// before a lighting schedule opens, stays on until that evening for the sake of
-// the few minutes it would otherwise have gone dark in.
+// before a lighting schedule opens, or onto a floor the schedule should have lit
+// and did not, stays on until that evening. Both of those are the schedule's own
+// hours being restored, so the accident costs nothing there either.
 document.querySelectorAll('.light').forEach(b => {{
   const run = guard(b, async () => {{
     const out = await api('POST', '/lighting/' + b.dataset.light);

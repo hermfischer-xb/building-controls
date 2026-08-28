@@ -123,7 +123,10 @@ def render(device_id: int, name: str, state: dict,
 
     # Doors and lights. Each is momentary or self-expiring on the panel, which is
     # what makes them safe to put on a page a tenant reaches from a bookmark --
-    # nothing here can be left switched on.
+    # nothing here can be left switched on indefinitely. The one case that is not
+    # self-expiring is bounded by the panel instead: when the guard answers with a
+    # steady on (see _lighting_plan), the corridor's own lighting schedule
+    # switches it off that evening.
     door_section = ""
     if doors:
         door_buttons = "".join(

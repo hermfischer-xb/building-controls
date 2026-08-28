@@ -8,7 +8,12 @@ effect. The panel evaluates that when the wall button fires the trigger and skip
 it entirely for a SOAP call, so the guard protecting the button does not protect
 us. We apply the same condition here, read from the panel's own configuration.
 
-Three cases, and the middle one is why relay state is not the evidence:
+Both ways a corridor lights up are tested here, because only one of them was
+guarded to begin with: the button, and the pulse that rides along with a tenant's
+door unlock. On 2026-08-28 an unlock at 13:46 pulsed a floor the schedule had lit
+at 07:30, and the trailing edge at 13:56 darkened it until the next morning.
+
+Four cases, and the second is why relay state is not the whole evidence:
 
 * **During the working day** the schedule has the floor lit. The action is a
   *pulse*: it drives the relay on and, at the end of its duration, off -- against
@@ -23,6 +28,12 @@ Three cases, and the middle one is why relay state is not the evidence:
   07:25 ends at 07:35 -- after the schedule's one-shot `CmdOutputOn` at 07:30,
   which is never re-asserted. The trailing edge would darken the corridor until
   the next morning. Executing the schedule's own map instead gives a steady on.
+
+* **A relay reading off while its schedule is in effect** is a state nobody
+  asked for. Skipping on the schedule alone assumes a lit relay it never checked,
+  which is how a dark corridor came to answer the button with "already on" for a
+  whole afternoon. Inside the window -- and only there -- the reading is acted
+  on, by driving the schedule's own map exactly as the boundary case does.
 
     .venv/bin/python tools/test_lighting_guard.py
 """
@@ -84,10 +95,12 @@ class Trig:
 class Panel:
     """Stand-in for the real driver. `outputs` is what the relays read now."""
 
-    def __init__(self, outputs=None, *, fail_inventory=False, schedule=SCHEDULE,
-                 with_drive_map=True, steady_does_nothing=False):
+    def __init__(self, outputs=None, *, fail_inventory=False, fail_status=False,
+                 schedule=SCHEDULE, with_drive_map=True, steady_does_nothing=False):
         self.outputs = dict(outputs or {})
         self.fail_inventory = fail_inventory
+        self.fail_status = fail_status
+        self.unlocked: list[int] = []
         self.schedule = schedule
         self.with_drive_map = with_drive_map
         self.steady_does_nothing = steady_does_nothing
@@ -106,7 +119,12 @@ class Panel:
                 "schedules": {self.schedule.id: self.schedule}}
 
     async def status(self):
+        if self.fail_status:
+            raise TruPortalError("panel unreachable")
         return LiveStatus(outputs=self.outputs)
+
+    async def grant_access(self, door_id):
+        self.unlocked.append(door_id)
 
     async def execute_trigger(self, tid):
         self.fired.append(tid)
@@ -114,12 +132,19 @@ class Panel:
             self.outputs[42] = 1
 
 
-async def fire(panel, when: str, trigger_id: int = 7):
+def _app(panel, zone: str, role: str, zones: list[str] | None):
+    """An app wired to the stand-in panel, with one lighting trigger and one door."""
     raw = yaml.safe_load(open("config/devices.example.yaml"))
     raw["devices"] = []
+    # No public origin, so WebAuthn stays off and the unlock is reachable without
+    # a registered passkey. The gate itself is covered by tools/test_passkeys.py;
+    # what is under test here is what happens to the lights afterwards.
+    raw["public_origin"] = ""
+    raw["secure_cookies"] = False
     raw["truportal"] = {
         "enabled": True, "host": "10.0.0.1", "username": "u", "password": "p",
-        "doors": [], "lighting_triggers": [{"id": 7, "zone": "*", "role": "tenant"}],
+        "doors": [{"id": 4, "name": "Garage door (front)", "zones": ["*"]}],
+        "lighting_triggers": [{"id": 7, "zone": zone, "role": "tenant"}],
     }
     cfgp = pathlib.Path(tempfile.mkdtemp()) / "d.yaml"
     cfgp.write_text(yaml.safe_dump(raw)); cfgp.chmod(0o600)
@@ -132,9 +157,13 @@ async def fire(panel, when: str, trigger_id: int = 7):
     finally:
         api_mod.TruPortal = real
 
-    s = Store(db)
-    AuthStore(s).create_user("m", "password1234", "manager", "M", must_change=False)
+    AuthStore(Store(db)).create_user("m", "password1234", role, "M", zones=zones,
+                                     must_change=False)
+    return app
 
+
+async def _at(app, when: str, path: str):
+    """POST `path` with api.py's clock frozen at `when` on the test Wednesday."""
     # Only api.py's `datetime.now()` is redirected; the schedule arithmetic in
     # bms.truportal keeps the real class.
     moment = datetime.fromisoformat(f"{WEDNESDAY} {when}")
@@ -150,10 +179,22 @@ async def fire(panel, when: str, trigger_id: int = 7):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://t", follow_redirects=False) as c:
             await c.post("/login", data={"username": "m", "password": "password1234"})
-            r = await c.post(f"/lighting/{trigger_id}")
+            r = await c.post(path)
             return r.status_code, r.json()
     finally:
         api_mod.datetime = real_dt
+
+
+async def fire(panel, when: str, trigger_id: int = 7):
+    """Press the button."""
+    app = _app(panel, "*", "manager", None)
+    return await _at(app, when, f"/lighting/{trigger_id}")
+
+
+async def unlock(panel, when: str):
+    """Open a door as a tenant, which lights that tenant's own floor."""
+    app = _app(panel, "floor-3", "tenant", ["floor-3"])
+    return await _at(app, when, "/doors/4/unlock")
 
 
 async def main() -> int:
@@ -163,6 +204,29 @@ async def main() -> int:
     check(status == 200, f"the request succeeds ({status}) rather than erroring")
     check(body.get("already_on") is True, "it reports already_on")
     check(panel.fired == [], "the pulse was NOT sent — no trailing edge to darken the floor")
+
+    print("\n=== 11:00, in the window, but the relay reads off ===")
+    panel = Panel({42: 0})          # what a stray pulse's trailing edge leaves behind
+    status, body = await fire(panel, "11:00")
+    check(panel.fired == [3],
+          "the schedule's own map is executed, recovering a corridor the schedule "
+          "lit hours ago and something else turned off")
+    check(body.get("already_on") is False, "it does not claim the lights were already on")
+    check(panel.outputs[42] == 1, "and the relay ends up on")
+
+    print("\n=== 11:00, relay off, and no map drives that output ===")
+    panel = Panel({42: 0}, with_drive_map=False)
+    status, body = await fire(panel, "11:00")
+    check(panel.fired == [7],
+          "it pulses: ten minutes of light beats none, and the trailing edge only "
+          "returns the relay to the off state it is already in")
+
+    print("\n=== 11:00, the panel will not say what the relay reads ===")
+    panel = Panel({42: 1}, fail_status=True)
+    status, body = await fire(panel, "11:00")
+    check(panel.fired == [] and body.get("already_on") is True,
+          "unknown counts as lit inside the window — firing on a bad guess is what "
+          "costs an afternoon of light")
 
     print("\n=== 21:00, after hours, the relay is off ===")
     panel = Panel({42: 0})
@@ -213,6 +277,35 @@ async def main() -> int:
     check(panel.fired == [7],
           "it fires anyway — someone in an unlit stairwell is worse than "
           "lights that switch off later")
+
+    print("\n=== a tenant unlocks a door at 11:00, floor already lit ===")
+    panel = Panel({42: 1})
+    status, body = await unlock(panel, "11:00")
+    check(status == 200 and panel.unlocked == [4], "the door opens")
+    check(panel.fired == [],
+          "and no pulse rides along — this is the press nobody chooses to make, "
+          "and on 2026-08-28 it darkened a corridor until the next morning")
+    check(body.get("lights") == "floor-3",
+          "the tenant is still told the lights are on, because they are")
+
+    print("\n=== a tenant unlocks a door at 21:00, after hours ===")
+    panel = Panel({42: 0})
+    status, body = await unlock(panel, "21:00")
+    check(panel.fired == [7], "the pulse rides along as it always did")
+    check(body.get("lights") == "floor-3", "and the corridor is reported lit")
+
+    print("\n=== a tenant unlocks at 11:00 onto a floor that reads dark ===")
+    panel = Panel({42: 0})
+    status, body = await unlock(panel, "11:00")
+    check(panel.fired == [3] and panel.outputs[42] == 1,
+          "the unlock recovers it steadily, the same as the button would")
+
+    print("\n=== the unlock still opens the door when the panel half-answers ===")
+    panel = Panel({42: 0}, fail_inventory=True)
+    status, body = await unlock(panel, "11:00")
+    check(status == 200 and panel.unlocked == [4],
+          "standing outside in the dark is better than standing outside a locked door")
+    check(panel.fired == [7], "and it falls open to the pulse")
 
     failures = results.count(False)
     print(f"\n{'ALL PASS' if not failures else f'{failures} FAILURE(S)'} "
