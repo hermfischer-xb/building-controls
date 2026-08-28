@@ -867,6 +867,14 @@ regional value within a degree. Compare against the forecast before you trust a
 new position; a sensor that reads consistently high is worse than no sensor,
 because the weather fallback would have been closer.
 
+**Reading a thermostat back is not the same as reading its sensor.** `oa_temp`
+reports whatever was last written to `ni_OutdoorTemp`, and the gateway writes to
+every device except the source. Probe a candidate suite before pointing
+`outdoor_sensor_device_id` at it and you get your own shared number back, which
+looks like perfect agreement -- an unplugged sensor would look the same. Make the
+suite the source first, restart so the config is re-read, and let one cycle pass;
+only then is the value on the wire the one on the wall.
+
 Selecting BACnet/IP disables the thermostat's own internet path and an isolated
 VLAN removes it entirely, so the zip-code outdoor temperature it would otherwise
 display is gone — but the gateway is dual-homed and has internet, so it supplies
