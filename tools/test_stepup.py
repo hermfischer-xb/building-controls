@@ -177,6 +177,28 @@ PASSKEY_JS
     phase = 'pointerup';
     b.dispatch('pointerup');
     out.firedFromRelease = firedDuring;        // must be 'pointerup'
+    out.labelAfterRelease = b.textContent;     // must be the legend again
+  }
+
+  // A press that acts, wrapped the way the dashboard wraps it: the action puts
+  // its own word on the button and restores whatever it found there. If the
+  // hold prompt is still on the button when the action starts, the action saves
+  // it and puts *it* back -- which is how 'Release to open' got stuck on the
+  // button after every successful unlock, and after a cancelled Face ID too.
+  {
+    const b = makeButton();
+    holdToAct(b, async () => {
+      const label = b.textContent;
+      b.textContent = 'Working…';
+      await sleep(20);
+      b.textContent = label;
+    });
+    b.dispatch('pointerdown');
+    await sleep(HOLD_MS + 150);
+    b.dispatch('pointerup');
+    out.labelDuringAction = b.textContent;     // the action's own word
+    await sleep(120);
+    out.labelAfterAction = b.textContent;      // must be the legend again
   }
 
   // Released too early: nothing happens.
@@ -270,6 +292,13 @@ def main() -> int:
           f"and says so -- the button reads {hold['armedLabel']!r}")
     check(hold["firedFromRelease"] == "pointerup",
           "the unlock runs inside the pointerup handler, where Face ID is allowed")
+    check(hold["labelAfterRelease"] == "Front door",
+          "the button goes back to its legend once the press acts")
+    check(hold["labelDuringAction"] == "Working…",
+          "an action that renames the button still wins while it runs")
+    check(hold["labelAfterAction"] == "Front door",
+          "and the legend it restores afterwards is the real one, not the hold "
+          "prompt")
     check(hold["shortPressRan"] == 0, "a press released too early opens nothing")
     check(hold["smearRan"] == 0, "a press dragged across the button opens nothing")
 

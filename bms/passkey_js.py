@@ -143,7 +143,17 @@ function holdToAct(button, run, label) {
     armed = false;
     button.classList.remove('holding', 'armed');
     button.style.removeProperty('--hold');
-    if (!fired) button.textContent = original;
+    // Always, including after a press that acted. This used to skip the restore
+    // once fired, on the theory that the action wanted to own the label -- but
+    // reset() runs before run(), so all that skipping did was leave 'Release to
+    // open' on screen for whatever came next to read. The dashboard's guard()
+    // captures button.textContent as the label to put back when it finishes, so
+    // it captured 'Release to open' and faithfully restored it: the button
+    // stayed stuck on the hold prompt after every unlock, and after a cancelled
+    // Face ID too. The tenant page never touched the label at all, so its doors
+    // simply kept the prompt forever. Restoring here first means run() sees the
+    // real legend.
+    button.textContent = original;
   };
 
   button.addEventListener('pointerdown', (ev) => {
@@ -179,9 +189,10 @@ function holdToAct(button, run, label) {
   button.addEventListener('pointerup', (ev) => {
     ended = ev.type;
     if (!armed) { reset(); return; }
-    // Still inside the gesture here, which is the whole point. run() is called
-    // before reset() so `fired` is set first and the label is not restored
-    // underneath the action.
+    // Still inside the gesture here, which is the whole point. reset() runs
+    // first so the button is back to its own legend before the action starts;
+    // an action that wants to say 'Working…' sets it from there and puts the
+    // legend back when it is done.
     fired = true;
     reset();
     run();
