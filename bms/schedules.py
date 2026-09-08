@@ -176,6 +176,151 @@ def exception_to_bacnet(exception: dict) -> SpecialEvent:
     )
 
 
+# --- pre-cool -----------------------------------------------------------------
+#
+# A building that has been closed for a day or more comes back with a latent
+# load, not just a warm one. On 2026-09-08, the Tuesday after Labor Day, 19 of
+# the 25 suites were already within 1F of setpoint when occupancy began at 06:00
+# -- and eleven tenants pulled their sliders down anyway, starting at 06:41.
+# Outdoor dewpoint had run 63-68F through the holiday. These units dehumidify
+# only while the compressor runs, and over 63 unoccupied hours it had barely run
+# at all. The suites were not hot. They were damp.
+#
+# So the pre-cool is a Standby period placed BEFORE the occupied transition
+# rather than an earlier occupied transition, and the distinction is the whole
+# point. Occupied means the fan runs continuously in this building. A continuous
+# fan over a coil that has just stopped condensing re-evaporates the condensate
+# straight back into the space, which is exactly the moisture the pre-cool is
+# there to remove. In Standby the fan cycles with the compressor, so the water
+# that comes out of the air leaves down the drain instead.
+#
+# It also lands where it is cheapest: the coldest hours of the morning are when
+# the compressor is most efficient.
+
+# How long the Standby period runs before occupancy. Two hours is enough for a
+# staged DX unit to make a real dent in the moisture without conditioning an
+# empty building all night.
+PRECOOL_MINUTES = 120
+
+
+def day_is_closed(transitions: list[dict]) -> bool:
+    """True if a day never reaches Occupied."""
+    return not any(t["state"] == int(ScheduleState.OCCUPIED) for t in transitions)
+
+
+def first_occupied_time(transitions: list[dict]) -> str | None:
+    occupied = sorted(
+        t["time"] for t in transitions if t["state"] == int(ScheduleState.OCCUPIED)
+    )
+    return occupied[0] if occupied else None
+
+
+def with_precool(
+    transitions: list[dict], minutes: int = PRECOOL_MINUTES
+) -> list[dict]:
+    """Insert a Standby period `minutes` ahead of the day's first occupancy.
+
+    Returns the day unchanged if it never opens, if the pre-cool would cross
+    midnight, or if something already occupies that slot -- an existing entry is
+    somebody's intent and is not ours to overwrite.
+    """
+    start = first_occupied_time(transitions)
+    if start is None:
+        return list(transitions)
+
+    hour, minute = (int(p) for p in start.split(":")[:2])
+    begin = hour * 60 + minute - minutes
+    if begin < 0:
+        # A day opening at 01:00 cannot pre-cool from the previous evening: a
+        # BACnet daySchedule has no way to say so, and silently clamping to
+        # 00:00 would quietly shorten the period instead of declining it.
+        return list(transitions)
+
+    at = f"{begin // 60:02d}:{begin % 60:02d}"
+    if any(t["time"] == at for t in transitions):
+        return list(transitions)
+
+    return validate_transitions(
+        list(transitions) + [{"time": at, "state": int(ScheduleState.STANDBY)}]
+    )
+
+
+def precool_week(
+    week: dict[int, list[dict]], minutes: int = PRECOOL_MINUTES
+) -> dict[int, list[dict]]:
+    """Add the pre-cool to every day that follows a fully closed one.
+
+    The rule is "the first occupied morning after the building has been shut for
+    a whole day", which is the same condition whether the shutdown was a weekend,
+    a holiday, or both. Here it covers the recurring weekly case -- typically
+    Monday after a closed Saturday and Sunday. Days made unoccupied by a dated
+    holiday are not visible in a weekly pattern at all, so they are handled
+    separately by precool_exceptions().
+
+    A week that never closes gets nothing, which is correct: a seven-day schedule
+    has no soak to recover from.
+    """
+    out = {}
+    for day in range(1, 8):
+        today = week.get(day, CLOSED_DAY)
+        yesterday = week.get(day - 1 if day > 1 else 7, CLOSED_DAY)
+        out[day] = (
+            with_precool(today, minutes)
+            if day_is_closed(yesterday) and not day_is_closed(today)
+            else list(today)
+        )
+    return out
+
+
+def precool_exceptions(
+    week: dict[int, list[dict]],
+    holiday_dates: set[dt.date],
+    start: dt.date,
+    days: int = 400,
+    minutes: int = PRECOOL_MINUTES,
+) -> list[dict]:
+    """Dated pre-cools for the mornings only a holiday makes necessary.
+
+    `precool_week` already covers days whose predecessor is closed every week. A
+    holiday closes a day that is normally open, so the morning after it needs a
+    pre-cool the weekly pattern does not carry -- the Tuesday after Labor Day
+    being the case that prompted this.
+
+    Emitted only where the weekly pattern does not already provide it, so the
+    device's limited exception slots are not spent restating something its
+    weeklySchedule already says.
+    """
+    def open_on(date: dt.date) -> bool:
+        if date in holiday_dates:
+            return False
+        return not day_is_closed(week.get(date.isoweekday(), CLOSED_DAY))
+
+    out = []
+    for offset in range(days):
+        date = start + dt.timedelta(days=offset)
+        if not open_on(date) or open_on(date - dt.timedelta(days=1)):
+            continue
+
+        day = week.get(date.isoweekday(), CLOSED_DAY)
+        # Already handled by the weekly pattern? Then this date needs no entry.
+        weekday_before = week.get(
+            date.isoweekday() - 1 if date.isoweekday() > 1 else 7, CLOSED_DAY
+        )
+        if day_is_closed(weekday_before):
+            continue
+
+        precooled = with_precool(day, minutes)
+        if precooled == day:      # declined -- opens too early to pre-cool
+            continue
+        out.append({
+            "name": f"Pre-cool after closure {date:%Y-%m-%d}",
+            "start_date": date.isoformat(),
+            "end_date": None,
+            "transitions": precooled,
+        })
+    return out
+
+
 def week_summary(week: dict[int, list[dict]]) -> str:
     """One-line human form, e.g. 'Mon-Fri 06:00-18:00, Sat 08:00-13:00'."""
     labels = {

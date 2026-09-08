@@ -244,6 +244,20 @@ CREATE TABLE IF NOT EXISTS reading (
     cool_stages     REAL,
     fan_running     INTEGER,
     oa_temp         REAL,
+    -- Latent load. Sensible temperature alone cannot explain a comfort
+    -- complaint: on 2026-09-08, after a 63-hour unoccupied Labor Day weekend,
+    -- 19 of 25 suites were within 1F of setpoint at the 06:00 rollover and
+    -- eleven tenants pulled their sliders down anyway. Outdoor dewpoint had run
+    -- 63-68F through the holiday and these units dehumidify only while the
+    -- compressor runs, so the likely answer was moisture -- but the number that
+    -- would have settled it was being polled every cycle and discarded.
+    space_humidity  REAL,
+    -- Recorded alongside it because the economizer is how outdoor moisture gets
+    -- into a suite, and its changeover decision is driven by the shared outdoor
+    -- temperature. When that shared value is wrong -- 201 was reporting 77F on a
+    -- 91F afternoon -- this column is the only way to see what the units did
+    -- about it.
+    economizer_enabled INTEGER,
     PRIMARY KEY (device_id, ts)
 ) WITHOUT ROWID;
 
@@ -317,6 +331,18 @@ class Store:
             )
             self.log("migration", "holiday.scope_columns_added")
 
+        reading_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(reading)")}
+        # Both points were already in every poll; only the recording is new. Left
+        # NULL for history rather than backfilled, because "not read" and "read as
+        # zero" mean opposite things in this table and there is no honest value to
+        # put in the rows that predate the column.
+        if "space_humidity" not in reading_columns:
+            self._conn.execute("ALTER TABLE reading ADD COLUMN space_humidity REAL")
+            self.log("migration", "reading.space_humidity_added")
+        if "economizer_enabled" not in reading_columns:
+            self._conn.execute("ALTER TABLE reading ADD COLUMN economizer_enabled INTEGER")
+            self.log("migration", "reading.economizer_enabled_added")
+
         user_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(app_user)")}
         if "must_change_password" not in user_columns:
             self._conn.execute(
@@ -378,7 +404,7 @@ class Store:
     READING_COLUMNS = (
         "space_temp", "effective_sp", "heat_sp", "cool_sp", "setpoint_status",
         "heat_adjust", "cool_adjust", "heat_stages", "cool_stages", "fan_running",
-        "oa_temp",
+        "oa_temp", "space_humidity", "economizer_enabled",
     )
 
     # Point key -> column, for the ones whose names differ. The rest match.
