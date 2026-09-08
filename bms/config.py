@@ -222,6 +222,18 @@ class Config(BaseModel):
     )
     truportal: TruPortalConfig = Field(default_factory=TruPortalConfig)
     outdoor_weather: OutdoorWeatherConfig = Field(default_factory=OutdoorWeatherConfig)
+    precool_minutes: int = Field(
+        default=0,
+        ge=0,
+        le=360,
+        description="minutes of Standby conditioning placed before the first occupancy "
+        "after a full day of closure -- typically Monday, and the morning after a "
+        "holiday. Standby rather than an earlier Occupied because Occupied runs the fan "
+        "continuously here, and a continuous fan over a coil that has just stopped "
+        "condensing re-evaporates the condensate back into the space. 0 disables it. "
+        "Worth nothing unless the Standby setpoints are set at or below the occupied "
+        "ones -- the factory 65/80 never calls for cooling in a building held at 76F.",
+    )
     outdoor_sensor_device_id: int | None = Field(
         default=None,
         description="device with a physical outdoor sensor. Its reading is shared to every "

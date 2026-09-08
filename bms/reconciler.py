@@ -21,13 +21,15 @@ from typing import Any
 
 from .bacnet import BACNET_FAULTS, BacnetClient, DeviceUnreachable, holiday_event
 from .config import Config, DeviceConfig
-from .holidays import to_calendar_entries
+from .holidays import occurrences, to_calendar_entries
 from .points import BY_KEY, SETPOINT_LIMITS, ScheduleState, is_valid
 from .schedules import (
     normalise_week,
     PRIORITY_HOLIDAY,
     bacnet_to_week,
     exception_to_bacnet,
+    precool_exceptions,
+    precool_week,
     resolve_week,
     week_summary,
     week_to_bacnet,
@@ -323,6 +325,11 @@ class Reconciler:
         week = resolve_week(
             self._store.group_week(group_id), self._store.day_overrides(device.device_id)
         )
+        # The recurring half of the pre-cool -- typically Monday, after a closed
+        # weekend. The holiday-driven half cannot be said in a weekly pattern at
+        # all and is added as dated exceptions in _reconcile_exceptions.
+        if self._cfg.precool_minutes:
+            week = precool_week(week, self._cfg.precool_minutes)
         try:
             desired = week_to_bacnet(week)
         except ValueError as err:
@@ -404,6 +411,47 @@ class Reconciler:
 
         await self._reconcile_exceptions(device, result, actor, holidays, bool(desired))
 
+    def _precool_events(self, device: DeviceConfig, result: DeviceResult) -> list:
+        """Dated pre-cools for the mornings only a holiday creates.
+
+        A holiday closes a day the weekly pattern says is open, so the morning
+        after it needs a Standby period the week cannot carry. The Tuesday after
+        Labor Day is the case that prompted this: the suites came back within a
+        degree of setpoint and eleven tenants reached for the slider anyway.
+
+        Emitted only where the weekly pattern does not already provide it, so the
+        device's limited exception slots are not spent restating the Mondays its
+        weeklySchedule already covers.
+        """
+        if not self._cfg.precool_minutes:
+            return []
+        group_id = self._store.group_for_device(device.device_id)
+        if group_id is None:
+            return []
+
+        week = resolve_week(
+            self._store.group_week(group_id), self._store.day_overrides(device.device_id)
+        )
+        today = dt.date.today()
+        holiday_dates = {
+            date
+            for holiday in self._store.holidays(
+                device_id=device.device_id, zone=self._zones.of(device)
+            )
+            for year in (today.year, today.year + 1)
+            for date in occurrences(holiday, year)
+        }
+
+        events = []
+        for entry in precool_exceptions(
+            week, holiday_dates, today, minutes=self._cfg.precool_minutes
+        ):
+            try:
+                events.append(exception_to_bacnet(entry))
+            except ValueError as err:
+                result.errors.append(f"pre-cool {entry['name']!r}: {err}")
+        return events
+
     async def _reconcile_exceptions(
         self, device: DeviceConfig, result: DeviceResult, actor: str,
         holidays: list, has_holidays: bool,
@@ -427,6 +475,8 @@ class Reconciler:
                 events.append(exception_to_bacnet(exception))
             except ValueError as err:
                 result.errors.append(f"exception {exception['name']!r}: {err}")
+
+        events += self._precool_events(device, result)
 
         try:
             await self._client.write_exception_schedule(device, SCHEDULE_OBJID, events)
