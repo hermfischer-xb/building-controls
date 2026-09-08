@@ -252,6 +252,14 @@ CREATE TABLE IF NOT EXISTS reading (
     -- compressor runs, so the likely answer was moisture -- but the number that
     -- would have settled it was being polled every cycle and discarded.
     space_humidity  REAL,
+    -- The Standby setpoints, recorded because the pre-cool runs in Standby and
+    -- is worth exactly what they are set to. They had never been set on this
+    -- building -- whatever the factory shipped was still in place as of
+    -- 2026-09-08 -- and nothing could see them, so a pre-cool aimed at an 85F
+    -- standby target would have run for two hours every Monday and achieved
+    -- nothing at all, silently.
+    standby_heat_sp REAL,
+    standby_cool_sp REAL,
     -- No economizers are installed on this building (confirmed 2026-09-08), so
     -- this should read 0 or NULL on every unit forever. It is recorded anyway,
     -- and cheaply: the point is already in every poll, and a column that is
@@ -345,6 +353,10 @@ class Store:
         if "economizer_enabled" not in reading_columns:
             self._conn.execute("ALTER TABLE reading ADD COLUMN economizer_enabled INTEGER")
             self.log("migration", "reading.economizer_enabled_added")
+        for column in ("standby_heat_sp", "standby_cool_sp"):
+            if column not in reading_columns:
+                self._conn.execute(f"ALTER TABLE reading ADD COLUMN {column} REAL")
+                self.log("migration", f"reading.{column}_added")
 
         user_columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(app_user)")}
         if "must_change_password" not in user_columns:
@@ -408,6 +420,7 @@ class Store:
         "space_temp", "effective_sp", "heat_sp", "cool_sp", "setpoint_status",
         "heat_adjust", "cool_adjust", "heat_stages", "cool_stages", "fan_running",
         "oa_temp", "space_humidity", "economizer_enabled",
+        "standby_heat_sp", "standby_cool_sp",
     )
 
     # Point key -> column, for the ones whose names differ. The rest match.
