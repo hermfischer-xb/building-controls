@@ -264,7 +264,15 @@ CALENDAR_OBJIDS = tuple(f"calendar,{i}" for i in range(3, 13))
 SETPOINT_LIMITS: dict[str, tuple[float, float]] = {
     "occ_cool_sp": (65.0, 85.0),
     "occ_heat_sp": (60.0, 78.0),
-    "standby_cool_sp": (68.0, 88.0),
+    # Floor lowered from 68 to match occ_cool_sp. Standby is this building's
+    # pre-cool state, and a pre-cool that cannot be set at or below the occupied
+    # setpoint cannot call for cooling, which is the one thing it exists to do.
+    # At 68 the coldest suite here (339, occupied 62/65) would have had a standby
+    # cooling target three degrees ABOVE its occupied one -- the compressor would
+    # never have started and nothing would have said so. The floor is a comfort
+    # and energy guard, not a safety one; freezing is what the heating limits are
+    # for, and those are untouched.
+    "standby_cool_sp": (65.0, 88.0),
     "standby_heat_sp": (55.0, 75.0),
     "unocc_cool_sp": (75.0, 95.0),
     "unocc_heat_sp": (50.0, 68.0),
