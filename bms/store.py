@@ -252,11 +252,14 @@ CREATE TABLE IF NOT EXISTS reading (
     -- compressor runs, so the likely answer was moisture -- but the number that
     -- would have settled it was being polled every cycle and discarded.
     space_humidity  REAL,
-    -- Recorded alongside it because the economizer is how outdoor moisture gets
-    -- into a suite, and its changeover decision is driven by the shared outdoor
-    -- temperature. When that shared value is wrong -- 201 was reporting 77F on a
-    -- 91F afternoon -- this column is the only way to see what the units did
-    -- about it.
+    -- No economizers are installed on this building (confirmed 2026-09-08), so
+    -- this should read 0 or NULL on every unit forever. It is recorded anyway,
+    -- and cheaply: the point is already in every poll, and a column that is
+    -- meant to be constant is a standing assertion. If it ever reads 1, either
+    -- a unit was fitted with an economizer nobody told the BMS about, or
+    -- binary-output,22 does not mean here what the integration guide says.
+    -- Either way that is worth finding out from the history rather than from a
+    -- tenant.
     economizer_enabled INTEGER,
     PRIMARY KEY (device_id, ts)
 ) WITHOUT ROWID;
