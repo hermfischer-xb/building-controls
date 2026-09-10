@@ -260,6 +260,14 @@ CREATE TABLE IF NOT EXISTS reading (
     -- nothing at all, silently.
     standby_heat_sp REAL,
     standby_cool_sp REAL,
+    -- The occupied setpoints the Standby pair is derived from. effective_sp
+    -- cannot stand in for these: it carries the occupant's offset, and outside
+    -- occupied hours it is the unoccupied setpoint or a point on the device's
+    -- own recovery ramp. Without these two columns the question "was Standby
+    -- still a degree below occupied last Monday" has no answer after the fact,
+    -- which is exactly how suite 201 sat six degrees out for two days.
+    occ_heat_sp     REAL,
+    occ_cool_sp     REAL,
     -- No economizers are installed on this building (confirmed 2026-09-08), so
     -- this should read 0 or NULL on every unit forever. It is recorded anyway,
     -- and cheaply: the point is already in every poll, and a column that is
@@ -353,7 +361,8 @@ class Store:
         if "economizer_enabled" not in reading_columns:
             self._conn.execute("ALTER TABLE reading ADD COLUMN economizer_enabled INTEGER")
             self.log("migration", "reading.economizer_enabled_added")
-        for column in ("standby_heat_sp", "standby_cool_sp"):
+        for column in ("standby_heat_sp", "standby_cool_sp",
+                       "occ_heat_sp", "occ_cool_sp"):
             if column not in reading_columns:
                 self._conn.execute(f"ALTER TABLE reading ADD COLUMN {column} REAL")
                 self.log("migration", f"reading.{column}_added")
@@ -420,7 +429,7 @@ class Store:
         "space_temp", "effective_sp", "heat_sp", "cool_sp", "setpoint_status",
         "heat_adjust", "cool_adjust", "heat_stages", "cool_stages", "fan_running",
         "oa_temp", "space_humidity", "economizer_enabled",
-        "standby_heat_sp", "standby_cool_sp",
+        "standby_heat_sp", "standby_cool_sp", "occ_heat_sp", "occ_cool_sp",
     )
 
     # Point key -> column, for the ones whose names differ. The rest match.

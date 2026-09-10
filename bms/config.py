@@ -222,6 +222,17 @@ class Config(BaseModel):
     )
     truportal: TruPortalConfig = Field(default_factory=TruPortalConfig)
     outdoor_weather: OutdoorWeatherConfig = Field(default_factory=OutdoorWeatherConfig)
+    standby_offset_f: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=10.0,
+        description="keep each suite's Standby setpoints this many degrees below its "
+        "occupied ones, correcting drift every reconcile. null leaves Standby alone. "
+        "Set because Standby is the pre-cool state and its value is derived from the "
+        "occupied setpoints -- which tenants and managers change, silently invalidating "
+        "any one-time write. Never applied while an occupant is adjusting: a setpoint "
+        "write makes the thermostat drop their adjustment.",
+    )
     precool_minutes: int = Field(
         default=0,
         ge=0,

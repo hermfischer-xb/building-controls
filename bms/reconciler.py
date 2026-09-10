@@ -22,7 +22,7 @@ from typing import Any
 from .bacnet import BACNET_FAULTS, BacnetClient, DeviceUnreachable, holiday_event
 from .config import Config, DeviceConfig
 from .holidays import occurrences, to_calendar_entries
-from .points import BY_KEY, SETPOINT_LIMITS, ScheduleState, is_valid
+from .points import BY_KEY, SETPOINT_LIMITS, ScheduleState, SetpointStatus, is_valid
 from .schedules import (
     normalise_week,
     PRIORITY_HOLIDAY,
@@ -484,11 +484,73 @@ class Reconciler:
         except Exception as err:  # noqa: BLE001
             result.errors.append(f"write exception schedule: {err}")
 
+    async def _track_standby(
+        self, device: DeviceConfig, result: DeviceResult, actor: str,
+        actual: dict[str, Any],
+    ) -> None:
+        """Hold the Standby setpoints a fixed distance below the occupied ones.
+
+        Standby is the pre-cool state, and its useful value is not a number --
+        it is a *relationship* to the occupied setpoints. Written once, it goes
+        stale the moment anyone moves an occupied setpoint, which is a thing
+        tenants and managers do routinely. Suite 201 proved it inside two days:
+        set to 67/75 against occupied 68/76 on 2026-09-08, and by the 10th its
+        occupied cooling setpoint had been changed to 69 while Standby stayed at
+        75 -- six degrees above, so a pre-cool there could never have called for
+        cooling, and nothing would have said so.
+
+        Never written while the occupant is adjusting. A setpoint write makes the
+        thermostat drop the occupant's own offset: on 2026-09-08 one script
+        cleared the sliders in eleven suites at once. That was a single event
+        somebody could be told about. This runs every reconcile, so the same
+        mistake here would wipe a tenant's setting repeatedly and for as long as
+        they kept trying to use it. Their standby values are corrected on the
+        next cycle when nobody is holding the slider, which is soon enough for a
+        number only consulted at four in the morning.
+        """
+        offset = float(self._cfg.standby_offset_f or 0.0)
+
+        status = actual.get("setpoint_status")
+        if status is not None and int(status) == int(SetpointStatus.TEMPORARY):
+            result.already_correct.append("standby (occupant adjusting)")
+            return
+
+        for standby_key, occupied_key in (
+            ("standby_heat_sp", "occ_heat_sp"),
+            ("standby_cool_sp", "occ_cool_sp"),
+        ):
+            base = actual.get(occupied_key)
+            if not is_valid(base):
+                continue
+
+            lo, hi = SETPOINT_LIMITS[standby_key]
+            want = min(hi, max(lo, float(base) - offset))
+            have = actual.get(standby_key)
+            if is_valid(have) and abs(float(have) - want) < 0.1:
+                result.already_correct.append(standby_key)
+                continue
+
+            try:
+                await self._client.write_point(device, BY_KEY[standby_key], want)
+                result.changed.append(f"{standby_key}: {have} -> {want}")
+                self._store.log(actor, "reconcile.standby", device.name, {
+                    "point": standby_key, "previous": have, "written": want,
+                    "derived_from": occupied_key, "occupied": base, "offset": offset,
+                })
+            except DeviceUnreachable as err:
+                result.errors.append(f"{standby_key}: {err}")
+                self._store.log(
+                    actor, "reconcile.standby", device.name,
+                    {"point": standby_key, "written": want, "error": str(err)},
+                    outcome="unknown",
+                )
+
     async def _reconcile_setpoints(
         self, device: DeviceConfig, result: DeviceResult, actor: str
     ) -> None:
         intended = self._store.setpoints_for(device.device_id, self._zones.of(device))
-        if not intended:
+        track_standby = self._cfg.standby_offset_f is not None
+        if not intended and not track_standby:
             return
 
         try:
@@ -496,6 +558,9 @@ class Reconciler:
         except DeviceUnreachable as err:
             result.errors.append(f"read points: {err}")
             return
+
+        if track_standby:
+            await self._track_standby(device, result, actor, actual)
 
         for key, want in intended.items():
             point = BY_KEY.get(key)
