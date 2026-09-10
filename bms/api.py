@@ -687,19 +687,51 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         value: Any = body.value
         # Clamp rather than reject: a tenant nudging a setpoint should not get an
         # error page, and unbounded setpoints are how pipes freeze.
+        was_clamped = False
         if key in SETPOINT_LIMITS:
             lo, hi = SETPOINT_LIMITS[key]
             clamped = min(hi, max(lo, float(value)))
             if clamped != float(value):
                 log.info("clamped %s %s -> %s for %s", key, value, clamped, device.name)
+                was_clamped = True
             value = clamped
+
+        # What the audit needs to answer "who changed this, and what did it do to
+        # the person in the room". Captured before the write, because the write
+        # is what destroys it.
+        #
+        # The occupant fields are here for a specific reason. Writing a setpoint
+        # makes the thermostat drop the occupant's own adjustment -- on
+        # 2026-09-08 a write of the Standby setpoints cleared the sliders in
+        # eleven occupied suites at once, and the only reason that was traceable
+        # afterwards was a login line and the poller noticing the after-effect.
+        # A tenant asking why their setting vanished should be answerable from
+        # this row alone.
+        state = cache.get(device_id)
+        values = state.values if state else {}
+        before = values.get(key)
+        detail = {
+            "point": key,
+            "requested": body.value,
+            "written": value,
+            "previous": before,
+            "clamped": was_clamped,
+            "occupant_heat_adjust": values.get("heat_adjust"),
+            "occupant_cool_adjust": values.get("cool_adjust"),
+        }
 
         try:
             await client.write_point(device, point, value)
         except DeviceUnreachable as err:
             # The device sometimes applies a value and then fails to acknowledge
-            # it, so do not claim the write was rejected. Say the outcome is
-            # unknown and let the next poll report what actually happened.
+            # it, so neither the log nor the response may claim the write was
+            # rejected. Both say the outcome is unknown and let the next poll
+            # report what actually happened -- and the row is written either way,
+            # because a write that may have landed is exactly the one someone
+            # will need to find later.
+            store.log(user.username, "point.write", device.name,
+                      {**detail, "error": str(err), "outcome": "unknown"},
+                      outcome="error")
             raise HTTPException(
                 503,
                 {
@@ -710,6 +742,7 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
                 },
             ) from err
 
+        store.log(user.username, "point.write", device.name, detail)
         cache.apply_local_write(device_id, key, value)
         return {"device_id": device_id, "point": key, "written": value}
 
