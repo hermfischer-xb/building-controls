@@ -562,6 +562,23 @@ class Reconciler:
         if track_standby:
             await self._track_standby(device, result, actor, actual)
 
+        # Stored intent gets the same guard as standby tracking, for the same
+        # reason: a setpoint write makes the thermostat drop the occupant's own
+        # adjustment, and this path re-applies intent every cycle. Deferral is
+        # bounded -- Temporary ends at the next schedule transition at the latest
+        # -- so intent still lands the same day, just not on top of somebody
+        # holding the slider.
+        status = actual.get("setpoint_status")
+        if intended and status is not None and int(status) == int(SetpointStatus.TEMPORARY):
+            pending = [
+                k for k, v in intended.items()
+                if not (is_valid(actual.get(k)) and abs(float(actual[k]) - float(v)) < 0.1)
+            ]
+            if pending:
+                result.already_correct.append(
+                    f"setpoints deferred, occupant adjusting: {', '.join(pending)}")
+            intended = {}
+
         for key, want in intended.items():
             point = BY_KEY.get(key)
             if point is None or not point.writable:
@@ -579,7 +596,8 @@ class Reconciler:
             try:
                 await self._client.write_point(device, point, want)
                 result.changed.append(f"{key}: {have} -> {want}")
-                self._store.log(actor, "reconcile.setpoint", device.name, {key: want})
+                self._store.log(actor, "reconcile.setpoint", device.name,
+                                {"point": key, "previous": have, "written": want})
             except DeviceUnreachable as err:
                 # The write may still have landed; the next cycle will tell us.
                 result.errors.append(f"{key}: {err}")

@@ -917,7 +917,16 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
             raise HTTPException(400, "scope must be device, zone or global")
         if point_key not in SETPOINT_LIMITS:
             raise HTTPException(400, f"{point_key} is not a settable setpoint")
-        store.set_setpoint(scope, scope_ref, point_key, float(body.value), actor="api")
+        # Refused rather than clamped, unlike a direct point write. Intent is
+        # re-applied every reconcile, and a stored 70 that is written as 75 forever
+        # would leave the record and the device permanently disagreeing about what
+        # somebody asked for.
+        lo, hi = SETPOINT_LIMITS[point_key]
+        if not lo <= float(body.value) <= hi:
+            raise HTTPException(400, f"{point_key} must be between {lo:g} and {hi:g}")
+        # The person, not "api": the audit exists to answer who asked for this.
+        store.set_setpoint(scope, scope_ref, point_key, float(body.value),
+                           actor=user.username)
         return {"scope": scope, "ref": scope_ref, "point": point_key, "value": body.value}
 
     # --- reconcile --------------------------------------------------------------
@@ -929,7 +938,7 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
     @app.post("/reconcile")
     async def reconcile_now(user: User = Depends(require("manager"))) -> dict[str, Any]:
         """Push intent to every device now instead of waiting for the next cycle."""
-        results = await reconciler.reconcile_all(actor="api")
+        results = await reconciler.reconcile_all(actor=user.username)
         return {
             "devices": [r.to_dict() for r in results],
             "ok": all(r.ok for r in results),
