@@ -182,7 +182,14 @@ def build_router(
             {"name": d.name, "group_id": store.group_for_device(d.device_id)}
             for d in cfg.devices
         ]
-        return HTMLResponse(pages.schedules(user, store.groups(), assignments))
+        members: dict[str, list[str]] = {}
+        for d in cfg.devices:
+            members.setdefault(zones.of(d), []).append(d.name)
+        return HTMLResponse(pages.schedules(
+            user, store.groups(), assignments,
+            known_zones=[z for z in zones.known() if members.get(z)],
+            zone_members=members,
+        ))
 
     @router.get("/ui/holidays", response_class=HTMLResponse)
     async def holidays(request: Request):

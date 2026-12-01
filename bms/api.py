@@ -36,7 +36,14 @@ from .holidays import US_FEDERAL_DEFAULTS, describe, occurrences
 from .passkeys import VERIFICATION_WINDOW_SECONDS, PasskeyError, Passkeys
 from .points import BY_KEY, POINTS, SETPOINT_LIMITS, OccupancyState
 from .poller import Poller
-from .schedules import DAYS, DEFAULT_GROUPS, resolve_week, validate_transitions, week_summary
+from .schedules import (
+    CLOSED_DAY,
+    DAYS,
+    DEFAULT_GROUPS,
+    resolve_week,
+    validate_transitions,
+    week_summary,
+)
 from .reconciler import Reconciler
 from .store import Store
 from .truportal import TruPortal, TruPortalError
@@ -89,6 +96,14 @@ class OverrideRequest(BaseModel):
 
 class BypassRequest(BaseModel):
     minutes: int = Field(ge=0, le=1080, description="device caps bypass at 1080 minutes")
+
+
+class GroupRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=256)
+    week: dict[int, list[dict]] = Field(
+        description='day 1 (Mon) to 7 (Sun) -> transitions; omit a day to close it'
+    )
 
 
 class DayRequest(BaseModel):
@@ -825,6 +840,61 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
             "remaining_minutes": values.get("bypass_remaining_minutes"),
         }
 
+    @app.post("/zones/{zone}/bypass")
+    async def zone_bypass(zone: str, body: BypassRequest,
+                          user: User = Depends(require("manager"))) -> dict[str, Any]:
+        """Timed occupancy for every device in a zone -- a showing, or contractors.
+
+        Deliberately bypass rather than an occupancy override, and deliberately
+        not a schedule change. An empty suite that somebody forgot to close again
+        is the failure that costs money here, and a bypass is the only one of the
+        three that ends on its own. Opening the schedule, or forcing occupancy
+        with ni_OccManCom, both last until a person remembers.
+
+        Manager-only even though the per-device bypass is open to tenants: this
+        one conditions a whole floor, and no tenant has a floor.
+
+        Partial success is reported, not raised. Twelve suites on a Wi-Fi mesh
+        means the occasional unreachable unit, and failing the whole request
+        would leave the ones that did take it bypassed with nothing saying so.
+        """
+        if zone in ("", "*"):
+            raise HTTPException(400, "name a single zone")
+        members = [d for d in cfg.devices if zones.of(d) == zone]
+        if not members:
+            raise HTTPException(
+                404, f"no devices in zone {zone!r}; zones in use: "
+                f"{', '.join(zones.known())}")
+
+        started, failed = [], []
+        for device in members:
+            try:
+                if body.minutes > 0:
+                    await client.write_point(
+                        device, BY_KEY["bypass_duration_cfg"], float(body.minutes))
+                await client.write_point(
+                    device, BY_KEY["bypass_minutes"], float(body.minutes))
+                await client.write_point(
+                    device, BY_KEY["bypass_enable"], 1 if body.minutes > 0 else 0)
+                cache.apply_local_write(device.device_id, "bypass_minutes",
+                                        float(body.minutes))
+                cache.apply_local_write(device.device_id, "bypass_enable",
+                                        1 if body.minutes > 0 else 0)
+                started.append(device.device_id)
+            except DeviceUnreachable as err:
+                failed.append({"device_id": device.device_id, "error": str(err)})
+
+        store.log(user.username, "zone.bypass", zone,
+                  {"minutes": body.minutes, "started": started, "failed": failed},
+                  outcome="error" if failed else "ok")
+        return {
+            "zone": zone,
+            "minutes": body.minutes,
+            "released": body.minutes == 0,
+            "devices": started,
+            "failed": failed,
+        }
+
     @app.get("/devices/{device_id}/schedule")
     async def schedule(device_id: int, user: User = Depends(current_user)) -> dict[str, Any]:
         device = require_device(device_id, user)
@@ -1417,6 +1487,38 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         ]
         return {"added": len(added), "skipped": len(DEFAULT_GROUPS) - len(added)}
 
+    @app.post("/groups", status_code=201)
+    async def create_group(body: GroupRequest,
+                           user: User = Depends(require("manager"))) -> dict[str, Any]:
+        """Create a schedule group.
+
+        Until this existed the only way to get a group was seed-defaults, which
+        adds a fixed list by name -- so a building needing a pattern the authors
+        had not thought of had no route to it at all.
+        """
+        if any(g["name"].lower() == body.name.strip().lower() for g in store.groups()):
+            raise HTTPException(409, f"a group named {body.name.strip()!r} already exists")
+
+        week: dict[int, list[dict]] = {}
+        for day in range(1, 8):
+            given = body.week.get(day)
+            if not given:
+                # An omitted day is closed, written explicitly. A genuinely empty
+                # daySchedule means Schedule_Default applies for the whole day,
+                # which on a unit defaulting to Occupied is a suite conditioning
+                # around the clock -- the opposite of what omitting a day reads as.
+                week[day] = list(CLOSED_DAY)
+                continue
+            try:
+                week[day] = validate_transitions(given)
+            except ValueError as err:
+                raise HTTPException(400, f"day {day}: {err}") from err
+
+        group_id = store.add_group(body.name.strip(), week, body.description.strip(),
+                                   actor=user.username)
+        return {"group_id": group_id, "name": body.name.strip(),
+                "summary": week_summary(week), "reconcile_required": True}
+
     @app.put("/groups/{group_id}/days/{day_of_week}")
     async def set_group_day(
         group_id: int, day_of_week: int, body: DayRequest,
@@ -1437,6 +1539,58 @@ def create_app(cfg: Config, db_path: str = "data/bms.db") -> FastAPI:
         _device(device_id)
         store.assign_group(device_id, group_id, actor="api")
         return {"device_id": device_id, "group_id": group_id, "reconcile_required": True}
+
+    @app.put("/zones/{zone}/schedule-group/{group_id}")
+    async def assign_group_to_zone(
+        zone: str, group_id: int, clear_day_overrides: bool = False,
+        user: User = Depends(require("manager")),
+    ) -> dict[str, Any]:
+        """Put every device in a zone on one schedule group.
+
+        A whole floor changes schedule as one event -- a tenant moves out, a floor
+        goes dark -- and doing that a device at a time is both tedious and easy to
+        leave half done. Six of floor 2's twelve suites had no group at all,
+        which is how that looks when it goes wrong.
+
+        Day overrides are the catch. They are resolved *over* the group, so a
+        suite carrying one keeps opening on that day whatever group it is given:
+        suite 205 had a Monday 05:45-19:00 override that would have reopened it on
+        a Vacant schedule. They are reported always, and only cleared if asked.
+        """
+        if not store.group_week(group_id):
+            raise HTTPException(404, f"no schedule group {group_id}")
+        if zone in ("", "*"):
+            raise HTTPException(400, "name a single zone")
+
+        members = [d for d in cfg.devices if zones.of(d) == zone]
+        if not members:
+            raise HTTPException(
+                404, f"no devices in zone {zone!r}; zones in use: "
+                f"{', '.join(zones.known())}")
+
+        assigned, overridden, cleared = [], [], []
+        for device in members:
+            store.assign_group(device.device_id, group_id, actor=user.username)
+            assigned.append(device.device_id)
+            for day in sorted(store.day_overrides(device.device_id)):
+                if clear_day_overrides:
+                    store.clear_day_override(device.device_id, day, actor=user.username)
+                    cleared.append({"device_id": device.device_id, "day": day})
+                else:
+                    overridden.append({"device_id": device.device_id, "day": day})
+
+        store.log(user.username, "zone.schedule_group", zone,
+                  {"group_id": group_id, "devices": assigned,
+                   "day_overrides_cleared": cleared,
+                   "day_overrides_left": overridden})
+        return {
+            "zone": zone, "group_id": group_id, "devices": assigned,
+            "day_overrides_cleared": cleared,
+            # Named "still_open_on" because that is the consequence, not the
+            # mechanism: these devices will ignore the group on these days.
+            "still_open_on": overridden,
+            "reconcile_required": True,
+        }
 
     @app.put("/devices/{device_id}/schedule-override/{day_of_week}")
     async def set_override(device_id: int, day_of_week: int, body: DayRequest,

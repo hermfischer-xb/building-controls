@@ -362,6 +362,25 @@ def _weekday_week(start: str, end: str, saturday: tuple[str, str] | None = None,
 
 DEFAULT_GROUPS: tuple[dict, ...] = (
     {
+        # A suite between tenants. Never occupied, so it coasts on the unoccupied
+        # setpoints -- which on this building are 55/85, i.e. frost protection at
+        # one end and "do not cook the drywall" at the other.
+        #
+        # Worth having as a group rather than leaving such a device unassigned.
+        # An unassigned device is not a closed one: the reconciler deliberately
+        # leaves its weeklySchedule alone, so it keeps running whatever its
+        # touchscreen was last set to, with nothing recording what that is. Six
+        # of the twelve suites on floor 2 were in exactly that state.
+        #
+        # Showings and contractors are not a reason to open this schedule. They
+        # are what a timed bypass is for: it expires by itself, and an empty
+        # suite that someone forgot to close again is the failure mode that
+        # matters here.
+        "name": "Vacant",
+        "description": "Never occupied -- for suites between tenants",
+        "week": {day: list(CLOSED_DAY) for day in range(1, 8)},
+    },
+    {
         "name": "Standard weekday",
         "description": "Mon-Fri 06:00-18:00, closed weekends",
         "week": _weekday_week("06:00", "18:00"),

@@ -135,8 +135,18 @@ class Cache:
         The next poll overwrites this with the truth. If the device silently
         rejected the write the value will revert, which is the correct behaviour --
         we show what the device says, not what we wished for.
+
+        A device the poller has not registered yet is skipped rather than raising.
+        This is a display convenience, and the window is real: devices are
+        registered on the first poll, so a write in the half-minute after startup
+        used to raise KeyError *after* the value had already reached the
+        thermostat -- a 500 for a write that had in fact succeeded, and for a
+        zone-wide action, partway through the floor with no record of how far.
         """
-        self._devices[device_id].values[key] = value
+        state = self._devices.get(device_id)
+        if state is None:
+            return
+        state.values[key] = value
 
     def get(self, device_id: int) -> DeviceState | None:
         return self._devices.get(device_id)

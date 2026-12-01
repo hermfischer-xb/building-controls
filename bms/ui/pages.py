@@ -499,7 +499,30 @@ function saveZone(id){{
 # --- schedules ---------------------------------------------------------------
 
 
-def schedules(user, groups: list[dict], assignments: list[dict]) -> str:
+def schedules(user, groups: list[dict], assignments: list[dict],
+              known_zones: list[str] | None = None,
+              zone_members: dict[str, list[str]] | None = None) -> str:
+    zone_members = zone_members or {}
+    group_opts = "".join(
+        f'<option value="{g["id"]}">{e(g["name"])}</option>' for g in groups
+    )
+    zone_opts = "".join(
+        f'<option value="{e(z)}">{e(z)} ({len(zone_members.get(z, []))})</option>'
+        for z in (known_zones or [])
+    )
+    # An unassigned device is not a closed one. The reconciler deliberately leaves
+    # its weeklySchedule alone, so it keeps whatever its touchscreen was last set
+    # to and nothing here records what that is. Worth saying on the page, because
+    # the page otherwise looks complete.
+    unassigned = [a["name"] for a in assignments if a["group_id"] is None]
+    unassigned_card = (
+        '<div class="card"><h2 style="margin-top:0">Not on any group</h2>'
+        f'<p class="sub" style="margin-top:.35rem">{e(", ".join(unassigned))}</p>'
+        '<p class="sub">These keep whatever week is set on the thermostat itself. '
+        'Nothing here manages them, and nothing records what they are running — '
+        'put them on a group to bring them under control.</p></div>'
+        if unassigned else ""
+    )
     cards = []
     for g in groups:
         rows = []
@@ -545,7 +568,46 @@ specifically customised.</p>
 {''.join(cards) if cards else '<p class="empty">No groups yet.</p>'}
 
 <div class="card">
- <button class="primary" onclick="act('POST','/groups/seed-defaults',null,'Default groups added')">
+ <h2 style="margin-top:0">A whole zone at once</h2>
+ <p class="sub" style="margin-top:.35rem">A floor changes schedule as one event —
+    a tenant moves out, a suite goes dark. Doing it a device at a time is how it
+    ends up half done.</p>
+ <p style="margin:.75rem 0 .35rem">
+  <select id="zgZone">{zone_opts}</select>
+  <select id="zgGroup">{group_opts}</select>
+  <label class="sub" style="margin-left:.5rem">
+    <input type="checkbox" id="zgClear"> also clear per-day overrides</label>
+ </p>
+ <button class="primary" onclick="assignZone()">Put this zone on this group</button>
+ <p class="sub">A day override is resolved <em>over</em> the group, so a suite
+    carrying one keeps opening on that day whatever group it is given. Any that
+    would still open are listed back to you.</p>
+</div>
+
+<div class="card">
+ <h2 style="margin-top:0">Temporary occupancy</h2>
+ <p class="sub" style="margin-top:.35rem">For a showing, or contractors in an
+    empty suite. This is a timed bypass — it ends by itself, which is the point.
+    It does not change the schedule, so nothing is left open afterwards.</p>
+ <p style="margin:.75rem 0 .35rem">
+  <select id="zbZone">{zone_opts}</select>
+  <select id="zbMins">
+   <option value="60">1 hour</option>
+   <option value="120">2 hours</option>
+   <option value="180" selected>3 hours</option>
+   <option value="480">8 hours (a work day)</option>
+   <option value="0">end it now</option>
+  </select>
+ </p>
+ <button class="primary" onclick="zoneBypass()">Occupy this zone</button>
+ <p class="sub">Takes effect immediately — no reconcile needed.</p>
+</div>
+
+{unassigned_card}
+
+<div class="card">
+ <button class="primary" onclick="newGroup()">New group…</button>
+ <button onclick="act('POST','/groups/seed-defaults',null,'Default groups added')">
    Add default groups</button>
  <button onclick="act('POST','/reconcile',null,'Reconciled')">Reconcile now</button>
  <p class="sub">Edits are stored as intent. Nothing reaches a thermostat until a
@@ -562,6 +624,62 @@ function parseDay(text){{
   }}
   if (!out.length) throw new Error('A day needs at least one transition (use 00:00=1 for closed)');
   return out;
+}}
+async function assignZone(){{
+  const zone = document.getElementById('zgZone').value;
+  const group = document.getElementById('zgGroup').value;
+  const clear = document.getElementById('zgClear').checked;
+  if (!zone || !group) {{ toast('Pick a zone and a group', false); return; }}
+  let out;
+  try {{
+    out = await api('PUT', '/zones/' + encodeURIComponent(zone)
+      + '/schedule-group/' + group + '?clear_day_overrides=' + clear, null);
+  }} catch (err) {{ toast(err.message, false); return; }}
+  // The half-done case is the one worth saying out loud, and worth NOT reloading
+  // over: these devices will ignore the group they were just given, on these days.
+  const left = (out.still_open_on || []);
+  if (left.length) {{
+    const days = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    toast(out.devices.length + ' suites assigned, but ' + left.length
+      + ' still open: ' + left.map(o => o.device_id + ' on ' + days[o.day]).join(', ')
+      + ' — tick "also clear per-day overrides", then assign again', false);
+    return;
+  }}
+  toast(out.devices.length + ' suites assigned'
+    + (out.day_overrides_cleared.length
+        ? ', ' + out.day_overrides_cleared.length + ' day override(s) cleared' : '')
+    + ' — reconcile to apply', true);
+  setTimeout(() => location.reload(), 1800);
+}}
+async function zoneBypass(){{
+  const zone = document.getElementById('zbZone').value;
+  const minutes = parseInt(document.getElementById('zbMins').value, 10);
+  if (!zone) {{ toast('Pick a zone', false); return; }}
+  let out;
+  try {{
+    out = await api('POST', '/zones/' + encodeURIComponent(zone) + '/bypass', {{minutes}});
+  }} catch (err) {{ toast(err.message, false); return; }}
+  if (out.failed && out.failed.length) {{
+    toast(out.devices.length + ' occupied, but ' + out.failed.length
+      + ' unreachable: ' + out.failed.map(f => f.device_id).join(', '), false);
+    return;
+  }}
+  toast(minutes
+    ? out.devices.length + ' suites occupied for ' + minutes + ' minutes'
+    : out.devices.length + ' suites released', true);
+}}
+async function newGroup(){{
+  const name = prompt('Name for the new group');
+  if (!name) return;
+  // Every day closed. A new group starts shut rather than guessing a week:
+  // a wrong guess conditions a building, an empty one costs a few clicks.
+  const week = {{}};
+  for (let d = 1; d <= 7; d++) week[d] = [{{time: '00:00', state: 1}}];
+  try {{
+    await api('POST', '/groups', {{name, description: '', week}});
+  }} catch (err) {{ toast(err.message, false); return; }}
+  toast('Created, closed every day — set its days below', true);
+  setTimeout(() => location.reload(), 1200);
 }}
 async function saveDay(groupId, day){{
   const field = document.getElementById('g' + groupId + 'd' + day);

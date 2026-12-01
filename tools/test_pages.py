@@ -95,7 +95,11 @@ PAGES = [
     ("schedules", lambda: pages.schedules(
         ADMIN, [{"id": 1, "name": HOSTILE, "description": "Mon-Fri",
                  "week": {d: [] for d in range(1, 8)}}],
-        [{"name": "Suite 326", "group_id": 1}])),
+        # A device on no group at all, which is the state six of floor 2's suites
+        # were found in, plus a hostile zone name reaching the zone pickers.
+        [{"name": "Suite 326", "group_id": 1}, {"name": HOSTILE, "group_id": None}],
+        known_zones=[HOSTILE, "floor-2"],
+        zone_members={HOSTILE: ["Suite 326"], "floor-2": ["Suite 201", "Suite 205"]})),
     ("holidays", lambda: pages.holidays(
         ADMIN, [{"id": 1, "name": HOSTILE, "rule_type": "fixed", "month": 7, "day": 4,
                  "year": None, "end_month": None, "end_day": None,
