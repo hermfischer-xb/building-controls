@@ -33,3 +33,7 @@ __pycache__/
 
 # --- macOS -------------------------------------------------------------------
 .DS_Store
+
+# --- Operator scripts --------------------------------------------------------
+# Site-specific one-off scripts. ops/README.md explains why they live here.
+ops/
