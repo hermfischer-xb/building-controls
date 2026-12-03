@@ -9,6 +9,7 @@ so authorisation is enforced in exactly one place.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import Any
 
 from ..holidays import describe, occurrences
@@ -501,15 +502,37 @@ function saveZone(id){{
 
 def schedules(user, groups: list[dict], assignments: list[dict],
               known_zones: list[str] | None = None,
-              zone_members: dict[str, list[str]] | None = None) -> str:
+              zone_members: dict[str, list[str]] | None = None,
+              zone_groups: dict[str, list] | None = None) -> str:
     zone_members = zone_members or {}
+    zone_groups = zone_groups or {}
+    names = {g["id"]: g["name"] for g in groups}
     group_opts = "".join(
         f'<option value="{g["id"]}">{e(g["name"])}</option>' for g in groups
     )
+
+    # Each zone says what it is already on. The control has to be able to show
+    # its own effect: without this the group select reverted to the
+    # alphabetically first group after assigning, so a successful change read as
+    # a failure and got pressed four more times.
+    def current(zone):
+        on = zone_groups.get(zone) or []
+        if len(on) == 1:
+            return names.get(on[0], "no group") if on[0] is not None else "no group"
+        return "mixed" if on else "no group"
+
     zone_opts = "".join(
-        f'<option value="{e(z)}">{e(z)} ({len(zone_members.get(z, []))})</option>'
+        f'<option value="{e(z)}">{e(z)} ({len(zone_members.get(z, []))})'
+        f' — {e(current(z))}</option>'
         for z in (known_zones or [])
     )
+    # zone -> the group id to preselect, where the zone is unambiguously on one.
+    # json.dumps, not an f-string of a dict: zone names reach the page as data
+    # and a quote in one would otherwise end the script early.
+    zone_now_json = json.dumps({
+        z: (on[0] if len(on) == 1 and on[0] is not None else "")
+        for z, on in zone_groups.items()
+    })
     # An unassigned device is not a closed one. The reconciler deliberately leaves
     # its weeklySchedule alone, so it keeps whatever its touchscreen was last set
     # to and nothing here records what that is. Worth saying on the page, because
@@ -573,15 +596,17 @@ specifically customised.</p>
     a tenant moves out, a suite goes dark. Doing it a device at a time is how it
     ends up half done.</p>
  <p style="margin:.75rem 0 .35rem">
-  <select id="zgZone">{zone_opts}</select>
+  <select id="zgZone" onchange="syncZoneGroup()">{zone_opts}</select>
   <select id="zgGroup">{group_opts}</select>
   <label class="sub" style="margin-left:.5rem">
     <input type="checkbox" id="zgClear"> also clear per-day overrides</label>
  </p>
  <button class="primary" onclick="assignZone()">Put this zone on this group</button>
- <p class="sub">A day override is resolved <em>over</em> the group, so a suite
-    carrying one keeps opening on that day whatever group it is given. Any that
-    would still open are listed back to you.</p>
+ <p class="sub">Each zone shows the group it is already on, so the picker
+    confirms a change rather than resetting. A day override is resolved
+    <em>over</em> the group, so a suite carrying one keeps opening on that day
+    whatever group it is given. Any that would still open are listed back
+    to you.</p>
 </div>
 
 <div class="card">
@@ -625,6 +650,15 @@ function parseDay(text){{
   if (!out.length) throw new Error('A day needs at least one transition (use 00:00=1 for closed)');
   return out;
 }}
+const ZONE_NOW = {zone_now_json};
+// Show what the chosen zone is already on, so the control reflects reality
+// rather than whichever group happens to sort first.
+function syncZoneGroup(){{
+  const zone = document.getElementById('zgZone').value;
+  const now = ZONE_NOW[zone];
+  if (now) document.getElementById('zgGroup').value = String(now);
+}}
+document.addEventListener('DOMContentLoaded', syncZoneGroup);
 async function assignZone(){{
   const zone = document.getElementById('zgZone').value;
   const group = document.getElementById('zgGroup').value;

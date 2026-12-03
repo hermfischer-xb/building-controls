@@ -99,7 +99,10 @@ PAGES = [
         # were found in, plus a hostile zone name reaching the zone pickers.
         [{"name": "Suite 326", "group_id": 1}, {"name": HOSTILE, "group_id": None}],
         known_zones=[HOSTILE, "floor-2"],
-        zone_members={HOSTILE: ["Suite 326"], "floor-2": ["Suite 201", "Suite 205"]})),
+        zone_members={HOSTILE: ["Suite 326"], "floor-2": ["Suite 201", "Suite 205"]},
+        # A zone on one group, and a zone whose devices disagree -- the picker has
+        # to be able to say "mixed" rather than pick one and look authoritative.
+        zone_groups={HOSTILE: [1], "floor-2": [1, None]})),
     ("holidays", lambda: pages.holidays(
         ADMIN, [{"id": 1, "name": HOSTILE, "rule_type": "fixed", "month": 7, "day": 4,
                  "year": None, "end_month": None, "end_day": None,

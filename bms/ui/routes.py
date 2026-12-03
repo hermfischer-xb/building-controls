@@ -183,12 +183,21 @@ def build_router(
             for d in cfg.devices
         ]
         members: dict[str, list[str]] = {}
+        # Which group(s) each zone's devices are on, so the zone picker can say
+        # what a zone is already set to. Without this the control could not show
+        # its own effect: after assigning, the group select fell back to the
+        # alphabetically first group and read as though nothing had happened.
+        zone_groups: dict[str, set] = {}
         for d in cfg.devices:
-            members.setdefault(zones.of(d), []).append(d.name)
+            zone = zones.of(d)
+            members.setdefault(zone, []).append(d.name)
+            zone_groups.setdefault(zone, set()).add(store.group_for_device(d.device_id))
         return HTMLResponse(pages.schedules(
             user, store.groups(), assignments,
             known_zones=[z for z in zones.known() if members.get(z)],
             zone_members=members,
+            zone_groups={z: sorted(g, key=lambda v: (v is None, v))
+                         for z, g in zone_groups.items()},
         ))
 
     @router.get("/ui/holidays", response_class=HTMLResponse)
